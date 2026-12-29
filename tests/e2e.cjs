@@ -37,7 +37,12 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
   await page.goto(url);
   const shot = async n => shots && page.screenshot({ path: `${shots}/${n}.png` });
   const text = s => page.locator(s).innerText(), wait = ms => page.waitForTimeout(ms), F = f => page.evaluate(f);
-  const fits = async n => { const o = await F(() => { const e = document.querySelector('#live'); return [...e.querySelectorAll('.huge,.big,b,button,section')].filter(x => x.offsetParent && (x.scrollWidth > x.clientWidth + 1 || x.getBoundingClientRect().bottom > innerHeight + 1) && x.id !== 'msg' && getComputedStyle(x).display !== 'inline').map(x => x.id || x.textContent); }); assert.deepEqual(o, [], n + ' overflow'); const c = await F(() => { const t = document.querySelector('#chart').getBoundingClientRect().top; return [...document.querySelectorAll('.hero section')].filter(s => s.getBoundingClientRect().bottom > t || [...s.children].some(k => !k.hidden && k.getBoundingClientRect().bottom > s.getBoundingClientRect().bottom)).map(s => s.textContent); }); assert.deepEqual(c, [], n + ' covered'); };
+  const fits = async n => { const o = await F(() => { const R = e => e.getBoundingClientRect(), L = document.querySelector('#live'), out = []; if (!L.offsetWidth) return ['not live'];
+    const vis = [...L.querySelectorAll('h1,b,p,button,.huge,.big,section,#lights span,#main')].filter(e => e.offsetParent && e.id !== 'note');
+    for (const e of vis) { const r = R(e), box = e.closest('section') && e.closest('section') !== e ? R(e.closest('section')) : { left: 0, top: 0, right: innerWidth, bottom: innerHeight }; if (r.left < box.left - 1 || r.right > box.right + 1 || r.bottom > box.bottom + 6 || r.top < box.top - 1) out.push('out: ' + (e.id || e.className || e.tagName) + ' ' + e.textContent.slice(0, 30)); }
+    const apart = [['#hr', '#guard'], ['#msg', '#clk'], ['#clk', '#clkSub'], ['#totals', '#lights'], ['#beltV', '#tgt'], ['#main', '#tgt'], ['#tgtBox', '[data-adj="1"]'], ['#belt', '[data-adj="-1"]']];
+    for (const [a, b] of apart) { const x = L.querySelector(a), y = L.querySelector(b); if (!x?.offsetParent || !y?.offsetParent) continue; const p = R(x), q = R(y); if (Math.min(p.right, q.right) - Math.max(p.left, q.left) > 1 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 8) out.push('overlap: ' + a + ' ' + b); }
+    return out; }); assert.deepEqual(o, [], n); };
 
   // Settings
   await page.click('#setup'); await page.fill('#ftp', '250'); await page.fill('#thr', '7:45'); await page.press('#thr', 'Tab'); assert.equal(await text('#toast'), 'Saved'); assert.equal(await F(() => JSON.parse(localStorage['it.settings']).ftp), 250);
@@ -75,7 +80,7 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
   assert.equal(await F(() => fake.target), 135); assert.match(await text('#tgtSub'), /\+10 W from plan/);
   await wait(6000);
   assert.equal(await F(() => fake.target), 260, 'offset carries into the next interval'); await shot('live-erg'); await fits('live landscape');
-  await page.setViewportSize({ width: 744, height: 1060 }); await wait(400); await shot('live-portrait'); await fits('live portrait'); await page.setViewportSize({ width: 1133, height: 690 });
+  await page.setViewportSize({ width: 744, height: 1060 }); await wait(400); await shot('live-portrait'); await fits('live portrait'); for (const [w, h] of [[1133, 620], [1133, 744], [1366, 950], [1024, 680]]) { await page.setViewportSize({ width: w, height: h }); await wait(150); await fits(`live ${w}x${h}`); } await page.setViewportSize({ width: 1133, height: 690 });
   await page.click('#tgtBox'); await page.click('#reset'); await page.click('#dlg [data-close]'); await wait(8000);
   assert.equal(await F(() => fake.target), 150);
 
@@ -86,7 +91,8 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
   await F(() => fake.steal()); await F(() => { fake.target = 0; }); await wait(2500);
   assert.equal(await F(() => fake.target), 150, 'ERG restored after losing control');
   // Auto-pause
-  await F(() => { fake.cadence = 0; }); await wait(4500); const t1 = await text('#clk'); await wait(2000); assert.equal(await text('#clk'), t1); assert.match(await text('#msg'), /Start pedalling/);
+  await F(() => { fake.cadence = 0; }); await wait(4500); const t1 = await text('#clk'); await wait(2000); assert.equal(await text('#clk'), t1); assert.match(await text('#note'), /Start pedalling/);
+  await shot('live-note');
   await F(() => { fake.cadence = 90; }); await wait(2000); assert.notEqual(await text('#clk'), t1);
   // +1 min, intensity, skip to the end
   await page.click('#tgtBox'); await page.click('[data-int="1"]'); await shot('adjust'); await page.click('#dlg [data-close]'); await wait(300); assert.equal(await F(() => fake.target), 152); // 150 x 1.01, rounded

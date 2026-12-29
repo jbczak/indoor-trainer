@@ -323,22 +323,32 @@ async function endLive(save) {
 }
 
 // ---------- Live screen ----------
+/** The iPad is mostly used lying down, so that layout has its own markup. Upright keeps the stacked one. */
+const wide = () => innerWidth > innerHeight && innerWidth >= 900;
+const ICON = { pause: '<path d="M8 5v14M16 5v14"/>', skip: '<path d="M5 5l9 7-9 7zM19 5v14"/>', back: '<path d="M19 5l-9 7 9 7zM5 5v14"/>', more: '<path d="M12 5v14M5 12h14"/>', lap: '<path d="M6 21V4M6 5h11l-2 4 2 4H6"/>' };
+const icon = k => `<svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 function buildLive() {
   const bike = live.sport === 'bike', wk = !!live.player;
   $('#shell').hidden = true;
   const el = $('#live');
   el.hidden = false; el.className = `${live.sport}${wk ? ' plan' : ''}`;
-  el.innerHTML = `<header class="top"><h1 id="msg"></h1><button id="guard" role="switch" hidden><span></span><i></i></button><p id="lights"></p></header>
-  <div class="hero">
-    <section id="effort"><div class="ends"><span id="mainLabel"></span><span id="mainSub"></span></div><div class="huge"><span id="main">--</span>${bike ? '<small>W</small>' : ''}</div>
-      <div class="ctl"><button data-adj="-1" aria-label="Decrease">−</button><div class="side" id="belt"><span id="beltL">Belt speed</span><b id="beltV">--</b></div>
-        <button id="tgtBox"><span id="tgtLabel"></span><b id="tgt">--</b><span id="tgtSub"></span></button><button data-adj="1" aria-label="Increase">+</button></div></section>
-    <div class="col"><section class="card clk"><p class="dim" id="clkLabel"></p><div class="big" id="clk">0:00</div><p id="clkSub"></p></section>
-      <div class="pair"><section class="card"><p class="dim">Heart rate</p><b id="hr">--</b></section><section class="card"><p class="dim">${bike ? 'Cadence' : settings.miles ? 'Miles' : 'Kilometres'}</p><b id="second">--</b></section></div></div>
-  </div>
-  <canvas id="chart" aria-label="Session chart"></canvas>
-  <div class="bar"><p id="totals"></p>${wk ? '<button data-do="back">Back</button><button data-do="more">+1 min</button><button data-do="skip">Skip</button>' : '<button data-do="lap">Lap</button>'}
-    <button data-do="pause" id="pause">Pause</button><button data-do="end" class="end">End</button></div>`;
+  live.lights = null; live.wide = wide(); // both are redrawn when the iPad is turned
+  el.classList.toggle('wide', live.wide);
+  const guard = '<button id="guard" role="switch" hidden><span></span><i></i></button>', second = bike ? 'Cadence' : settings.miles ? 'Miles' : 'Kilometres';
+  const effort = `<section id="effort"><div class="ends"><span id="mainLabel"></span><span id="mainSub"></span></div><div class="huge"><span id="main">--</span>${bike ? '<small>W</small>' : ''}</div>
+      <div class="ctl"><button data-adj="-1" aria-label="Decrease">−</button><div class="side" id="belt"><span id="beltL">Belt speed</span><b id="beltV">--</b><span id="beltSub"></span></div>
+        <button id="tgtBox"><span id="tgtLabel"></span><b id="tgt">--</b><span id="tgtSub"></span></button><button data-adj="1" aria-label="Increase">+</button></div></section>`;
+  const b = (k, t, id = '') => `<button data-do="${k}" ${id}>${live.wide && ICON[k] ? icon(k) : ''}<span>${t}</span></button>`;
+  const steps = wk ? b('back', 'Back') + b('more', '+1 min') + b('skip', 'Skip') : b('lap', 'Lap'), end = '<button data-do="end" class="end">End</button>', pause = b('pause', '<span id="pause">Pause</span>', 'class="pause"');
+  el.innerHTML = live.wide ? `<div class="hero">${effort}<div class="col"><section class="card clk"><h1 id="msg"></h1><div class="big" id="clk">0:00</div><p id="clkSub"></p></section>
+      <section class="card line"><div><p class="dim">Heart rate</p>${guard}</div><b id="hr">--</b></section><section class="card line"><p class="dim">${second}</p><b id="second">--</b></section></div></div>
+    <section class="strip"><div class="ends"><p id="totals"></p><p id="lights"></p></div><canvas id="chart" aria-label="Session chart"></canvas></section>
+    <div class="pad">${pause}${wk ? b('skip', 'Skip') + b('back', 'Back') + b('more', '+1 min') : steps}${end}</div><p id="note" role="status" hidden></p>`
+  : `<header class="top"><h1 id="msg"></h1>${guard}<p id="lights"></p></header>
+    <div class="hero">${effort}<div class="col"><section class="card clk"><p class="dim" id="clkLabel"></p><div class="big" id="clk">0:00</div><p id="clkSub"></p></section>
+      <div class="pair"><section class="card"><p class="dim">Heart rate</p><b id="hr">--</b></section><section class="card"><p class="dim">${second}</p><b id="second">--</b></section></div></div></div>
+    <canvas id="chart" aria-label="Session chart"></canvas>
+    <div class="bar"><p id="totals"></p>${steps}${pause}${end}</div>`;
   const act = {
     back: () => live.player.back(), skip: () => live.player.skip(), more: () => live.player.extend(60),
     lap: () => { C.markLap(live.ses, 'Lap'); banner('Lap'); }, pause: () => { live.paused = !live.paused; }, end: askEnd,
@@ -407,12 +417,14 @@ function paintLive() {
   if (s && L.numbered !== L.player.workout) { L.numbered = L.player.workout; L.hard = L.numbered.steps.map((x, i) => (x.kind === 'active' ? i : -1)).filter(i => i >= 0); }
   const nth = s && L.hard.length > 1 && L.hard.includes(s.index) ? ` ${L.hard.indexOf(s.index) + 1} of ${L.hard.length}` : '';
   const doing = s ? s.step.note || stepName(s.step) + nth + (s.step.cadence ? ` at ${s.step.cadence} rpm` : '') : L.finished ? 'Workout done' : L.mode === 'erg' ? 'ERG ride' : L.mode === 'hill' ? 'Free ride' : 'Treadmill run';
-  set('msg', L.paused ? 'Paused' : t < L.bannerUntil ? L.banner : L.auto ? (bike ? 'Start pedalling to begin the clock' : connected('treadmill') && metrics.get('speedKmh', t) === null ? 'Waiting for the treadmill to send its speed' : 'Start the belt to begin the clock') : s?.cue || doing);
+  const say = L.paused ? 'Paused' : t < L.bannerUntil ? L.banner : L.auto ? (bike ? 'Start pedalling to begin the clock' : connected('treadmill') && metrics.get('speedKmh', t) === null ? 'Waiting for the treadmill to send its speed' : 'Start the belt to begin the clock') : s?.cue || '';
+  set('msg', L.wide ? doing : say || doing);
+  if (L.wide) { set('note', say); $('#note').hidden = !say; }
 const lights = [bike ? 'trainer' : 'treadmill', 'hr'].map(r => (sim || devices[r] ? `<span><i class="dot ${sim ? 'connected' : devices[r].state}"></i>${sim ? 'Demo' : ROLES[r]}</span>` : `<button data-pair="${r}">Pair ${ROLES[r].toLowerCase()}</button>`)).join('');
   if (L.lights !== lights) { L.lights = lights; $('#lights').innerHTML = lights; } // redrawn only on change, so that a tap is never lost
   const c = control(), panel = f => { const z = f > 0 ? C.zone(f, L.sport) : 0, e = $('#effort'); e.style.background = z ? ZONES[z - 1] : ''; e.classList.toggle('lit', !!z); return z; };
   const gd = guardable(), cut = guardCut(), gb = $('#guard');
-  gb.hidden = !gd; gb.setAttribute('aria-checked', L.guard.on); $('span', gb).textContent = `Heart rate guard ${guardLimit(L.sport)}`;
+  gb.hidden = !gd; gb.setAttribute('aria-checked', L.guard.on); $('span', gb).textContent = `${L.wide ? 'Guard' : 'Heart rate guard'} ${guardLimit(L.sport)}`;
   const why = cut ? (L.guard.atFloor ? 'Lowest the guard goes' : hr === null ? 'Held, no heart rate' : 'Lowered for heart rate') : '';
   if (bike) {
     const avg = p === null ? null : Math.round(L.p3.reduce((a, b) => a + b, 0) / Math.max(L.p3.length, 1));
@@ -430,6 +442,7 @@ const lights = [bike ? 'trainer' : 'treadmill', 'hr'].map(r => (sim || devices[r
     set('mainLabel', `Pace per ${settings.miles ? 'mile' : 'km'}`); set('main', kmh === null ? '--' : pace(kmh));
     set('mainSub', off === null ? '' : Math.abs(off) <= 0.3 ? 'On target' : `${off < 0 ? 'Speed up' : 'Slow down'} by ${spd(Math.abs(off))} ${speedUnit()}`);
     set('beltV', kmh === null ? '--' : spd(L.beltSeen ? kmh : L.belt)); set('beltL', L.beltSeen ? (kmh === null ? 'Waiting for treadmill' : 'Belt speed') : L.belt !== null ? 'Speed you entered' : 'Enter belt speed');
+    set('beltSub', L.beltSeen && kmh !== null ? 'From the treadmill' : '');
     set('tgtLabel', goal ? 'Set the belt to' : 'Average pace'); set('tgt', goal ? `${spd(goal)} ${speedUnit()}` : sm.length ? pace((last.d / sm.length) * 3.6) : '--'); set('tgtSub', goal ? why : '');
     document.querySelectorAll('[data-adj]').forEach(b => { b.hidden = L.beltSeen; });
     set('second', dst(last?.d ?? 0));
@@ -438,13 +451,13 @@ const lights = [bike ? 'trainer' : 'treadmill', 'hr'].map(r => (sim || devices[r
   if (s) {
     set('clkLabel', `${s.leftM === null ? 'Left' : 'Metres left'} in step ${s.index + 1} of ${L.player.workout.steps.length}`);
     set('clk', s.leftM === null ? C.clock(s.left) : Math.ceil(s.leftM));
-    set('clkSub', s.next ? `Next: ${lengthText(s.next)}, ${targetText(s.next)}` : 'Last step');
+    set('clkSub', `${s.leftM !== null && L.wide ? 'Metres left. ' : ''}${s.next ? `Next: ${lengthText(s.next)}, ${targetText(s.next)}` : 'Last step'}`);
   } else {
     const lap = L.ses.laps[L.ses.laps.length - 1];
     set('clkLabel', 'Time'); set('clk', C.clock(sm.length)); set('clkSub', `Lap ${L.ses.laps.length}: ${C.clock(sm.length - lap.i)}`);
   }
   const bits = [[C.clock(sm.length), 'done'], ...(s ? [[C.clock(s.totalLeft), 'left']] : []), ...(bike ? [[dst(last?.d ?? 0), distUnit()]] : [])];
-  for (const [id, n] of [['main', 4], ['clk', 5], ['second', 3]]) { const e = $('#' + id); e.classList.toggle('long', e.textContent.length > n); }
+  for (const [id, n] of [['main', bike ? 3 : 4], ['clk', L.wide ? 4 : 5], ['second', 3]]) { const e = $('#' + id); e.classList.toggle('long', e.textContent.length > n); }
   $('#totals').innerHTML = bits.map(b => `<span><b>${b[0]}</b> ${b[1]}</span>`).join('');
   set('hr', hr ?? '--'); set('pause', L.paused ? 'Resume' : 'Pause');
   drawLive();
@@ -497,18 +510,25 @@ function drawLive() {
   } else history(g, w, h, sm.slice(-600), 600);
 }
 function history(g, w, h, sm, span) {
-  const bike = sm.some(s => s.p !== null), get = s => (bike ? s.p : s.v), n = Math.ceil(sm.length / Math.max(w, 1)), pts = [];
-  for (let i = 0; i < sm.length; i += n) pts.push(sm[i]);
-  const max = sm.reduce((a, s) => Math.max(a, get(s) ?? 0), bike ? settings.ftp : 3) * 1.08, hrs = sm.map(s => s.h).filter(Boolean);
-  const X = i => ((i * n) / Math.max(span - 1, 1)) * w;
-  line(g, pts.map((s, i) => { const v = get(s); return v === null ? null : [X(i), h - (v / max) * (h - 6)]; }), ZONES[3], 1.6);
-  if (hrs.length) { const lo = 60, hi = Math.max(settings.maxHr, ...hrs.slice(0, 1)); line(g, pts.map((s, i) => (s.h ? [X(i), h - ((s.h - lo) / (hi - lo)) * (h - 6)] : null)), '#FF8A66', 1.8); }
+  const bike = sm.some(s => s.p !== null), thr = bike ? settings.ftp : settings.thrKmh, get = s => (bike ? s.p : s.v === null ? null : s.v * 3.6);
+  const n = Math.max(1, Math.ceil(span / Math.max(w / 3, 1))), bins = [];
+  for (let i = 0; i < sm.length; i += n) {
+    const x = sm.slice(i, i + n), mean = a => (a.length ? a.reduce((p, q) => p + q, 0) / a.length : null);
+    bins.push({ e: mean(x.map(get).filter(v => v !== null)), h: mean(x.map(s => s.h).filter(Boolean)) });
+  }
+  const max = Math.max(thr * 1.1, ...bins.map(b => b.e ?? 0)) * 1.05, X = i => ((i * n) / Math.max(span, 1)) * w, sport = bike ? 'bike' : 'run';
+  bins.forEach((b, i) => { if (b.e > 0) { const y = (b.e / max) * (h - 6); g.fillStyle = ZONES[C.zone(b.e / thr, sport) - 1]; g.fillRect(X(i), h - y, X(i + 1) - X(i) + 0.4, y); } });
+  const hrs = bins.map(b => b.h).filter(Boolean);
+  if (hrs.length) {
+    const lo = 60, hi = Math.max(settings.maxHr, ...hrs), pts = bins.map((b, i) => (b.h ? [X(i + 0.5), h - ((b.h - lo) / (hi - lo)) * (h - 10) - 2] : null));
+    line(g, pts, '#0E1012', 6); line(g, pts, '#FF8A66', 2.6);
+  }
 }
 
 // ---------- Screens ----------
 let tab = 'train';
 const setTab = t => { tab = t; document.querySelectorAll('nav button').forEach(b => ((b.dataset.tab === t || (t === 'workouts' && b.dataset.tab === 'train')) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'))); };
-function render() { setTab(tab); ({ train: viewTrain, workouts: viewWorkouts, history: viewHistory, fitness: viewFitness, settings: viewSettings })[tab](); }
+function render() { shown = null; setTab(tab); ({ train: viewTrain, workouts: viewWorkouts, history: viewHistory, fitness: viewFitness, settings: viewSettings })[tab](); }
 $('nav').onclick = e => { const t = e.target.closest('button')?.dataset.tab; if (t) { tab = t; render(); $('#view').scrollTop = 0; } };
 
 const TICK = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>';
@@ -531,22 +551,30 @@ async function viewTrain() {
   const days = Array.from({ length: 7 }, (_, i) => ({ d: new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i).toDateString(), bike: 0, run: 0 }));
   for (const s of all) { const x = !s.demo && days.find(k => k.d === new Date(s.start).toDateString()); if (x) x[s.sport] += s.sum.timer; }
   const sum = k => days.reduce((a, x) => a + x[k], 0), top = Math.max(3600, ...days.map(x => x.bike + x.run)), hm = t => `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}`, last = all[0];
-  $('#view').innerHTML = `
-  ${!hasBluetooth() && !sim ? '<div class="note"><h2>This browser cannot use Bluetooth</h2><p>On the iPad, open this page in the free Bluefy browser.</p><div class="acts"><button class="go" id="need">Show me how</button><button id="demo">Look around in demo mode</button></div></div>' : ''}
-  ${!settings.saved ? '<div class="note ends"><p><b>Set your FTP and threshold pace first.</b> Workouts scale from them.</p><button class="go" id="setup">Open settings</button></div>' : ''}
+  const notes = `${!hasBluetooth() && !sim ? '<div class="note"><h2>This browser cannot use Bluetooth</h2><p>On the iPad, open this page in the free Bluefy browser.</p><div class="acts"><button class="go" id="need">Show me how</button><button id="demo">Look around in demo mode</button></div></div>' : ''}
+  ${!settings.saved ? '<div class="note ends"><p><b>Set your FTP and threshold pace first.</b> Workouts scale from them.</p><button class="go" id="setup">Open settings</button></div>' : ''}`;
+  const syncErr = icu && plan.error ? `<p class="small bad">${esc(plan.error + (plan.at ? ' Showing the last calendar it fetched.' : ''))}</p>` : '', on = (q, f) => { const e = $(q); if (e) e.onclick = f; };
+  const lastCard = last ? `<button class="card last" id="last"><span class="dim">Last session</span><b>${esc(last.workoutName || last.name)}</b><span class="dim">${mins(last.sum.timer)}, ${dst(last.sum.dist)} ${distUnit()}</span>${stravaLine(last)}</button>` : '<section class="card last"><span class="dim">Last session</span><b>None yet</b><span class="dim">Your rides and runs appear here.</span></section>';
+  const quick = `<div class="quick"><button data-mode="erg"><b>ERG ride</b>Hold a wattage</button><button data-mode="hill"><b>Free ride</b>Set a hill</button><button data-mode="run"><b>Treadmill</b>Just run</button><button id="lib"><b>Workouts</b>${wide() ? 'Library' : icu ? 'Calendar and library' : 'Import or write'}</button></div>`;
+  const top3 = next.slice(1, 4), short = d => (d === today() ? 'Today' : new Date(d + 'T12:00').toLocaleDateString([], { weekday: 'short' })), tint = w => ZONES[C.zone(Math.max(...w.steps.map(s => (C.stepIntensity(s, 0, settings.ftp, settings.thrKmh) ?? 0.6))), w.sport) - 1];
+  $('#view').innerHTML = wide() ? `${notes}<div class="home"><div class="left">
+    <section class="next"><div class="ends"><div><p class="dim">${next.length ? `${dateLabel(hero.date)}, from intervals.icu` : hero.builtIn ? 'Sample workout' : 'Latest workout'}</p><h1>${esc(hero.name)}</h1><p class="lead">${facts(hero)}</p></div><button class="go start" id="go">Start</button></div><button class="art" id="peek" aria-label="See the steps"><canvas></canvas></button></section>${quick}</div>
+    <div class="right"><div class="card devs" id="devs"></div>
+    ${top3.length ? `<section class="card soon"><h2>Coming up</h2>${syncErr}${top3.map((w, i) => `<button data-also="${i}"><span class="dim">${short(w.date)}</span><i style="background:${tint(w)}"></i><span><b>${esc(w.name)}</b><span class="dim small">${facts(w)}</span></span></button>`).join('')}</section>${top3.length < 3 ? lastCard : ''}` : `<section class="card soon"><h2>Coming up</h2>${syncErr || (icu ? '<p class="dim">Nothing more on your intervals.icu calendar this week.</p>' : '<p class="dim">Connect intervals.icu to see your planned rides and runs here.</p><button id="conn" class="go">Connect</button>')}</section>${lastCard}`}
+    <section class="card sum"><div><h2>This week</h2><p class="small"><span class="bk">Bike ${hm(sum('bike'))}</span> <span class="rn">Run ${hm(sum('run'))}</span></p></div><b class="num">${hm(sum('bike') + sum('run'))}</b></section></div></div>`
+  : `${notes}
   <div class="devs" id="devs"></div>
   <section class="next"><div class="ends"><div><p class="dim">${next.length ? `${dateLabel(hero.date)}, from intervals.icu` : hero.builtIn ? 'Sample workout' : 'Latest workout'}</p><h1>${esc(hero.name)}</h1><p class="lead">${facts(hero)}</p></div><button class="go start" id="go">Start</button></div>
     ${others.length ? `<div class="also">${others.map((w, i) => `<button data-also="${i}">Also ${dateLabel(w.date).toLowerCase()}: ${esc(w.name)}</button>`).join('')}</div>` : ''}<button class="art" id="peek" aria-label="See the steps"><canvas></canvas></button></section>
   ${icu ? `<p class="small sync ${plan.error ? 'bad' : 'dim'}">${esc(plan.error ? plan.error + (plan.at ? ' Showing the last calendar it fetched.' : '') : !next.length ? 'Nothing left on your intervals.icu calendar this week.' : '')}</p>` : ''}
   <div class="duo"><section class="card week"><div><h2>This week</h2><b class="num">${hm(sum('bike') + sum('run'))}</b><p class="small"><span class="bk">Bike ${hm(sum('bike'))}</span> <span class="rn">Run ${hm(sum('run'))}</span></p></div>
       <div class="bars" aria-hidden="true">${days.map((x, i) => `<div><i class="r" style="height:${(x.run / top) * 78}px"></i><i class="b" style="height:${(x.bike / top) * 78}px"></i>${x.run + x.bike ? '' : '<i></i>'}<span>${'MTWTFSS'[i]}</span></div>`).join('')}</div></section>
-    ${last ? `<button class="card last" id="last"><span class="dim">Last session</span><b>${esc(last.workoutName || last.name)}</b><span class="dim">${mins(last.sum.timer)}, ${dst(last.sum.dist)} ${distUnit()}</span>${stravaLine(last)}</button>` : '<section class="card last"><span class="dim">Last session</span><b>None yet</b><span class="dim">Your rides and runs appear here.</span></section>'}</div>
-  <div class="quick"><button data-mode="erg"><b>ERG ride</b>Hold a wattage</button><button data-mode="hill"><b>Free ride</b>Set a hill</button><button data-mode="run"><b>Treadmill</b>Just run</button><button id="lib"><b>Workouts</b>${icu ? 'Calendar and library' : 'Import or write'}</button></div>`;
+    ${lastCard}</div>
+  ${quick}`;
   renderDevices();
   drawProfile($('.next canvas'), hero);
-  const on = (q, f) => { const e = $(q); if (e) e.onclick = f; };
-  on('#go', () => begin('workout', hero)); on('#peek', () => showWorkout(hero)); on('#last', last && (() => showSession(last.id))); on('#lib', () => { tab = 'workouts'; render(); $('#view').scrollTop = 0; });
-  document.querySelectorAll('[data-also]').forEach(b => { b.onclick = () => showWorkout(others[b.dataset.also]); });
+  on('#conn', connectIcu); on('#go', () => begin('workout', hero)); on('#peek', () => showWorkout(hero)); on('#last', last && (() => showSession(last.id))); on('#lib', () => { tab = 'workouts'; render(); $('#view').scrollTop = 0; });
+  document.querySelectorAll('[data-also]').forEach(b => { b.onclick = () => showWorkout((wide() ? top3 : others)[b.dataset.also]); });
   document.querySelectorAll('[data-mode]').forEach(b => { b.onclick = () => begin(b.dataset.mode); });
   on('#need', needBluefy); on('#demo', startDemo); on('#setup', () => { tab = 'settings'; render(); });
 }
@@ -787,22 +815,24 @@ function drawTrend(el, pts, color) {
   line(g, pts.map(p => [X(p.at), Y(p.hr)]), color, 2);
   g.fillStyle = color; for (const p of pts) { g.beginPath(); g.arc(X(p.at), Y(p.hr), 5, 0, 7); g.fill(); }
 }
+let shown = null; // the session on screen, so that turning the iPad can redraw it
 async function showSession(id) {
   const s = await store.get(id);
   if (!s) return render();
   setTab('history');
   const x = s.sum, bike = s.sport === 'bike';
   const st = [['Time', C.clock(x.timer)], [settings.miles ? 'Miles' : 'Kilometres', dst(x.dist)], ...(bike ? [['Avg watts', x.avgPower], ['Normalized', x.np], ['TSS', x.tss && Math.round(x.tss)]] : [[`Pace per ${distUnit()}`, pace(x.avgSpeed * 3.6)]]), ['Avg heart rate', x.avgHr], ['Max heart rate', x.maxHr], ...(bike ? [['Best 5 min', C.bestPower(s, 300)], ['Avg cadence', x.avgCad]] : []), ['Calories', x.kcal]].filter(a => a[1] !== null && a[1] !== 0);
-  $('#view').innerHTML = `<section id="sv" data-id="${esc(s.id)}"></section>
-    <div class="ends"><div><p class="dim">${new Date(s.start).toLocaleString([], { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p><h1>${esc(s.workoutName || s.name)}</h1></div><button class="go" id="done">Done</button></div>
-    <div class="card stats">${st.map(a => `<div><p class="dim small">${a[0]}</p><b>${a[1]}</b></div>`).join('')}</div>
-    <div class="duo even"><section class="card graph"><p><b>${bike ? 'Power' : 'Speed'}</b>${x.avgHr ? ' <b class="rn">Heart rate</b>' : ''}</p><canvas id="hc"></canvas></section>
-    <section class="card"><table><thead><tr><th>Lap</th><th>Time</th><th>${bike ? 'Power' : 'Pace'}</th><th>Heart rate</th></tr></thead><tbody>${C.lapRanges(s).map(r => { const l = C.summarize(s, r.from, r.to); return `<tr><td>${esc(r.name || 'Lap')}</td><td>${C.clock(l.timer)}</td><td>${bike ? (l.avgPower === null ? '--' : l.avgPower + ' W') : pace(l.avgSpeed * 3.6)}</td><td>${l.avgHr ?? '--'}</td></tr>`; }).join('')}</tbody></table></section></div>
-    <div class="acts foot"><button id="share">Save the .fit file</button><button id="dl">Plain download</button><button id="del">Delete session</button></div>`;
+  const title = `<div><p class="dim">${new Date(s.start).toLocaleString([], { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p><h1>${esc(s.workoutName || s.name)}</h1></div>`, done = '<button class="go" id="done">Done</button>', sv = `<section id="sv" data-id="${esc(s.id)}"></section>`;
+  const stats = `<div class="card stats">${st.map(a => `<div><p class="dim small">${a[0]}</p><b>${a[1]}</b></div>`).join('')}</div>`, graph = `<section class="card graph"><p><b>${bike ? 'Power' : 'Speed'}</b>${x.avgHr ? ' <b class="rn">Heart rate</b>' : ''}</p><canvas id="hc"></canvas></section>`;
+  const laps = `<section class="card laps"><table><thead><tr><th>Lap</th><th>Time</th><th>${bike ? 'Power' : 'Pace'}</th><th>${wide() ? 'HR' : 'Heart rate'}</th></tr></thead><tbody>${C.lapRanges(s).map(r => { const l = C.summarize(s, r.from, r.to); return `<tr><td>${esc(r.name || 'Lap')}</td><td>${C.clock(l.timer)}</td><td>${bike ? (l.avgPower === null ? '--' : l.avgPower + ' W') : pace(l.avgSpeed * 3.6)}</td><td>${l.avgHr ?? '--'}</td></tr>`; }).join('')}</tbody></table></section>`;
+  const foot = '<div class="acts foot"><button id="share">Save the .fit file</button><button id="dl">Plain download</button><button id="del">Delete session</button></div>';
+  $('#view').innerHTML = wide() ? `<div class="after"><div class="left">${title}${stats}${graph}</div><div class="right">${sv}${laps}${done}</div></div>${foot}`
+    : `${sv}<div class="ends">${title}${done}</div>${stats}<div class="duo even">${graph}${laps}</div>${foot}`;
   $('#view').scrollTop = 0;
   paintStrava($('#sv'), s, !!uploading && s.strava?.state === 'waiting');
   const [g, w, h] = canvas($('#hc'));
   history(g, w, h, s.samples, s.samples.length);
+  shown = s.id;
   $('#done').onclick = () => { tab = 'train'; render(); $('#view').scrollTop = 0; }; $('#share').onclick = () => shareFit(s); $('#dl').onclick = () => download(C.exportFit(s), C.fitName(s));
   $('#del').onclick = async e => { if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to delete'; return; } await store.del(id); tab = 'history'; render(); };
 }
@@ -880,7 +910,7 @@ function viewSettings() {
 
 // ---------- Start ----------
 let resizeTimer;
-window.addEventListener('resize', () => { if (live) return paintLive(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (!live && !$('#dlg').open && ['train', 'workouts', 'fitness'].includes(tab)) render(); }, 200); });
+window.addEventListener('resize', () => { if (live) { if (live.wide !== wide()) buildLive(); return paintLive(); } clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (!live && !$('#dlg').open && shown) showSession(shown); else if (!live && !$('#dlg').open && ['train', 'workouts', 'fitness'].includes(tab)) render(); }, 200); });
 window.addEventListener('beforeunload', e => { if (live) e.preventDefault(); });
 window.addEventListener('error', e => logs.push(`Error: ${e.message}`));
 window.addEventListener('unhandledrejection', e => logs.push(`Error: ${e.reason?.message || e.reason}`));
