@@ -48,7 +48,10 @@
     polar.char(full('2a37'))?.push([0x16, W.hr, 0, 4]);
   }, 250);
   const pickFor = o => { const s = JSON.stringify(o.filters || ''); return s.includes('KICKR') ? kickr : s.includes('WalkingPad') ? pad : polar; };
+  // As Bluefy: the standard wake lock is refused, and true means the screen stays on
+  Object.defineProperty(navigator, 'wakeLock', { value: { request: async () => { throw new Error('Permission was denied'); } } });
   Object.defineProperty(navigator, 'bluetooth', { value: {
+    setScreenDimEnabled: on => { W.awake = on; },
     requestDevice: async o => { if (W.refuse) { W.refuse = false; throw 2; } return pickFor(o); },
     getDevices: async () => (localStorage.getItem('it.devices') ? [kickr, pad, polar] : []),
   } });

@@ -421,6 +421,7 @@ export function parseIcuEvent(ev) {
     const cad = s.cadence ? Math.round(mid(s.cadence)) : null;
     const o = { cadence: cad || null, cues: s.text ? [{ at: 0, text: String(s.text) }] : [] };
     if (note) o.note = note;
+    if (hrBpm) o.hrMax = Math.max(hr.value ?? 0, hr.start ?? 0, hr.end ?? 0);
     if (metres && !(s.duration > 0) && sport === 'run') o.distanceM = metres;
     steps.push(step(kind, duration, start, end, o));
   };
@@ -611,7 +612,94 @@ export function virtualSpeed(power, massKg) {
   return v;
 }
 /** Zone 1 to 7 from a fraction of FTP (Coggan). */
-export const zone = f => [0.56, 0.76, 0.91, 1.06, 1.21, 1.51].filter(x => f >= x).length + 1;
+/** Zone 1 to 7 from a fraction of FTP, or of threshold speed for runs, where the easy zones sit much closer to threshold. */
+export const zone = (f, sport = 'bike') => (sport === 'run' ? [0.775, 0.877, 0.943, 1.0, 1.034, 1.115] : [0.56, 0.76, 0.91, 1.06, 1.21, 1.51]).filter(x => f >= x).length + 1;
+
+// ---------- Heart rate guard ----------
+/** True when a step belongs to at least five unbroken minutes of zone 2. Short recoveries between intervals never count. */
+export function zone2Step(w, i, ftp, thrKmh, limit) {
+  const easy = s => {
+    if (!s.start) return w.sport === 'run' && s.hrMax > 0 && s.hrMax <= limit + 5; // a run set by heart rate only
+    const m = (stepIntensity(s, 0, ftp, thrKmh) + stepIntensity(s, s.duration, ftp, thrKmh)) / 2;
+    return zone(m, w.sport) === 2;
+  };
+  if (!w.steps[i] || !easy(w.steps[i])) return false;
+  let a = i, b = i, sum = w.steps[i].duration;
+  while (a > 0 && easy(w.steps[a - 1])) sum += w.steps[--a].duration;
+  while (b + 1 < w.steps.length && easy(w.steps[b + 1])) sum += w.steps[++b].duration;
+  return sum >= 300;
+}
+/**
+ * Lowers the target while heart rate is over the limit, and gives it back slowly once it is well under.
+ * Heart rate answers effort after about a minute, so it works on a 15 s average with a wait between changes.
+ */
+export class HrGuard {
+  constructor(sport) { Object.assign(this, { sport, on: false, cut: 0, in: 0, wait: 0, hr: [] }); }
+  set(on) { Object.assign(this, { on, cut: 0, in: 0, wait: 0, hr: [] }); }
+  /** Once a second. active: in zone 2 work. followed: the runner has set the belt to the last suggestion. Returns -1, 1 or 0. */
+  update(hr, limit, active, followed = true) {
+    if (!this.on || !active) { this.in = 0; this.hr = []; return 0; }
+    this.in++; if (this.wait > 0) this.wait--;
+    if (!(hr > 0)) { this.hr = []; return 0; } // no reading: hold what is set
+    this.hr.push(hr); if (this.hr.length > 15) this.hr.shift();
+    if (this.hr.length < 15 || this.in < 60 || this.wait > 0) return 0;
+    const avg = this.hr.reduce((a, b) => a + b, 0) / 15, was = this.cut;
+    if (avg > limit && !followed) return 0;
+    if (avg > limit) { this.cut = Math.min(this.cut + (avg >= limit + 5 ? 0.05 : 0.03), 0.3); this.wait = this.sport === 'run' ? 60 : 40; }
+    else if (avg < limit - 5 && this.cut > 0) { this.cut = Math.max(this.cut - 0.02, 0); this.wait = 60; }
+    return Math.sign(was - this.cut);
+  }
+  get atFloor() { return this.cut >= 0.3 - 1e-9; }
+}
+
+// ---------- Fitness trends ----------
+/**
+ * Steady minutes of one session: { x: watts or km/h, h: heart rate }. The first ten minutes are left out because
+ * heart rate is still climbing, and so is any minute whose effort moved or that follows a different effort.
+ */
+export function steadyMinutes(ses) {
+  const out = [], sm = ses.samples, get = q => (ses.sport === 'bike' ? q.p : q.v === null ? null : q.v * 3.6);
+  let before = null;
+  for (let i = 0; i + 60 <= sm.length; i += 60) {
+    const m = sm.slice(i, i + 60), x = m.map(get), h = m.map(q => q.h);
+    if (x.some(v => v === null) || h.some(v => !(v > 0))) { before = null; continue; }
+    const mean = a => a.reduce((p, q) => p + q, 0) / a.length, X = mean(x), halves = Math.abs(mean(x.slice(0, 30)) - mean(x.slice(30)));
+    if (i >= 600 && X > 0 && halves <= X * 0.06 && before !== null && Math.abs(before - X) <= X * 0.08) out.push({ x: X, h: mean(h) });
+    before = X;
+  }
+  return out;
+}
+/**
+ * Heart rate at one easy effort, per session, over time. The effort is the middle of the athlete's own zone 2 minutes.
+ * A session needs five minutes within 10% of it. Small differences in effort are evened out by assuming that
+ * heart rate changes about half as much, in percent, as effort does.
+ */
+export function heartTrend(sessions, sport, ftp, thrKmh, now = Date.now()) {
+  const thr = sport === 'bike' ? ftp : thrKmh, all = [];
+  for (const s of sessions) {
+    if (s.sport !== sport || s.demo || !s.sum || s.start < now - 84 * 864e5) continue;
+    const m = steadyMinutes(s).filter(q => zone(q.x / thr, sport) === 2);
+    if (m.length >= 5) all.push({ s, m });
+  }
+  if (!all.length) return { ref: null, points: [], change: null };
+  const xs = all.flatMap(a => a.m.map(q => q.x)).sort((a, b) => a - b), mid = xs[xs.length >> 1];
+  const ref = sport === 'bike' ? Math.round(mid / 5) * 5 : mid, points = [];
+  for (const { s, m } of all) {
+    const near = m.filter(q => Math.abs(q.x / ref - 1) <= 0.1);
+    if (near.length >= 5) points.push({ at: s.start, id: s.id, hr: near.reduce((a, q) => a + q.h * (1 + 0.5 * (ref / q.x - 1)), 0) / near.length, minutes: near.length });
+  }
+  points.sort((a, b) => a.at - b.at);
+  // Three latest weeks against everything before them, with at least two sessions on each side.
+  const cutAt = now - 21 * 864e5, late = points.filter(p => p.at >= cutAt), early = points.filter(p => p.at < cutAt), mean = a => a.reduce((q, p) => q + p.hr, 0) / a.length;
+  return { ref, points, change: late.length > 1 && early.length > 1 ? mean(late) - mean(early) : null };
+}
+/** Recorded seconds in each of the last n weeks, Monday first, oldest week first. */
+export function weeklyTime(sessions, n = 12, now = Date.now()) {
+  const d = new Date(now), week = k => new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7) - 7 * k).getTime();
+  const out = Array.from({ length: n }, (_, i) => ({ start: week(n - 1 - i), end: week(n - 2 - i), bike: 0, run: 0 }));
+  for (const s of sessions) { const w = !s.demo && s.sum && out.find(k => s.start >= k.start && s.start < k.end); if (w) w[s.sport] += s.sum.timer; }
+  return out;
+}
 /** Zone 1 to 5 from a fraction of maximum heart rate. */
 export const hrZone = f => [0.6, 0.7, 0.8, 0.9].filter(x => f >= x).length + 1;
 

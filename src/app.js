@@ -17,6 +17,7 @@ const local = {
 };
 const DEFAULTS = { ftp: 200, weightKg: 75, maxHr: 185, thrKmh: 12, step: 5, miles: /-US$/.test(navigator.language), sound: true, autoPause: true, autoUpload: true, saved: false };
 const settings = { ...DEFAULTS, ...local.get('settings', {}) };
+const guardLimit = sport => (sport === 'bike' ? settings.guardBike : settings.guardRun) || Math.round(settings.maxHr * 0.75);
 let workouts = local.get('workouts', []);
 let remembered = local.get('devices', {});
 let plan = local.get('plan', { at: 0, list: [] }); // last calendar fetched from intervals.icu, kept for offline use
@@ -77,14 +78,21 @@ const pace = kmh => C.paceFromKmh(kmh, settings.miles);
 const mins = s => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : `${Math.round(s / 60)} min`);
 
 // ---------- Keeping the iPad awake ----------
-// Bluefy refuses the standard wake lock, so try every known route. Auto-Lock "Never" is the sure one.
+// Bluefy refuses the standard wake lock and has its own switch, whose name reads backwards: apps used on real
+// devices report that setScreenDimEnabled(true) is what stops the iPad from sleeping. The backup is a silent video.
+// WebKit keeps the screen on for one only if it is visible, has an unmuted sound track and does not use `loop`.
 let wakeLock;
-async function keepAwake(on) {
-  try { navigator.bluetooth?.setScreenDimEnabled?.(!on); } catch { /* Bluefy only */ }
-  const v = $('#awake');
-  if (!on) { wakeLock?.release?.().catch(() => {}); wakeLock = null; v.pause(); return; }
-  try { wakeLock = await navigator.wakeLock.request('screen'); return; } catch { /* fall through */ }
-  try { v.hidden = false; v.style.cssText = 'position:fixed;width:1px;height:1px;opacity:.01;bottom:0;right:0'; v.muted = true; v.src ||= AWAKE_VIDEO; await v.play(); } catch { /* fall through */ }
+function keepAwake(on) {
+  const v = $('#awake'), bluefy = navigator.bluetooth?.setScreenDimEnabled, note = (how, e) => logs.push(`Screen on, ${how}: ${e?.message || e || 'ok'}`);
+  if (bluefy) { try { Promise.resolve(navigator.bluetooth.setScreenDimEnabled(on)).catch(e => note('Bluefy', e)); } catch (e) { note('Bluefy', e); } }
+  if (!on) { wakeLock?.release?.().catch(() => {}); wakeLock = null; v.pause(); v.hidden = true; return; }
+  const video = () => { // must start directly from a tap
+    try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch { /* music may pause */ }
+    v.hidden = false; v.src ||= AWAKE_VIDEO; v.ontimeupdate = () => { if (v.currentTime > 2) v.currentTime = 0.1; };
+    if (v.paused) v.play().catch(e => note('video', e));
+  };
+  if (settings.awakeVideo || (!bluefy && !navigator.wakeLock)) video();
+  if (navigator.wakeLock && (!wakeLock || wakeLock.released)) navigator.wakeLock.request('screen').then(w => { if (live) wakeLock = w; else w.release(); }, e => { if (!bluefy) note('wake lock', e); });
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && live) keepAwake(true); });
 
@@ -163,7 +171,7 @@ function startDemo() {
     const t = now(), goal = sim.target;
     p += (goal - p) * 0.35; cad += (88 - cad) * 0.4; hr += (90 + (p / settings.ftp) * 75 - hr) * 0.03;
     metrics.set('power', p + (Math.random() - 0.5) * 12, t, 1); metrics.set('cadence', cad + (Math.random() - 0.5) * 3, t, 1); metrics.set('hr', Math.round(hr), t, 4);
-    metrics.set('speedKmh', live?.state?.speedKmh ?? 9, t, 2);
+    metrics.set('speedKmh', (live?.sport === 'run' && runGoal()) || 9, t, 2);
     if (live) live.beltSeen = true;
     paintDevices();
   }, 500) };
@@ -179,18 +187,19 @@ function banner(t) { if (live) { live.banner = t; live.bannerUntil = now() + 6; 
 function begin(mode, workout, force = false) {
   const sport = workout?.sport ?? (mode === 'run' ? 'run' : 'bike'), role = sport === 'bike' ? 'trainer' : 'treadmill';
   if (!connected(role) && !force) {
-    return dialog(`<h2>${ROLES[role]} not connected</h2><p class="dim">${sport === 'bike' ? 'Without it there is no power reading and ERG cannot set the resistance.' : 'You can still run: enter the belt speed yourself with the + and − buttons.'}</p>
+    return dialog(`<h2>${ROLES[role]} not connected</h2><p class="dim">${sport === 'bike' ? 'Without it there is no power reading and ERG cannot set the resistance.' : 'Without it there is no speed or distance. You can enter the belt speed yourself with the + and − buttons.'}</p>
       <div class="acts"><button class="go" id="c">Connect ${ROLES[role].toLowerCase()}</button><button id="f">Start anyway</button><button data-close>Cancel</button></div>`, d => {
       $('#c', d).onclick = () => connect(role); $('#f', d).onclick = () => { closeDialog(); begin(mode, workout, true); };
     });
   }
   closeDialog(); unlockAudio(); keepAwake(true);
+  if (sport === 'run' && !connected('treadmill')) delete metrics.r.speedKmh; // nothing left over from an earlier run
   const h = new Date().getHours(), part = h < 12 ? 'Morning' : h < 17 ? 'Afternoon' : 'Evening';
   const name = `${part} indoor ${sport === 'bike' ? 'ride' : 'run'}${workout ? ': ' + workout.name : ''}`;
   live = {
     mode, sport, workout, player: workout ? new C.Player(workout, settings.ftp, settings.thrKmh) : null, state: null,
-    ses: { ...C.newSession(sport, name, Date.now(), settings, workout?.name ?? null), workoutId: workout?.id ?? null, demo: !!sim }, throttle: new C.ErgThrottle(),
-    erg: Math.round((settings.ftp * 0.6) / 5) * 5, grade: 1, belt: 8, beltSeen: sport === 'run' && connected('treadmill'), sentGrade: null, still: settings.autoPause ? 3 : 0, paused: false, auto: false,
+    ses: { ...C.newSession(sport, name, Date.now(), settings, workout?.name ?? null), workoutId: workout?.id ?? null, demo: !!sim }, throttle: new C.ErgThrottle(), guard: new C.HrGuard(sport), freeBase: null,
+    erg: Math.round((settings.ftp * 0.6) / 5) * 5, grade: 1, belt: null, beltSeen: sport === 'run' && connected('treadmill'), sentGrade: null, still: settings.autoPause ? 3 : 0, paused: false, auto: false,
     step: -1, finished: false, banner: null, bannerUntil: 0, p3: [], next: now() + 1, saving: false,
   };
   live.state = live.player?.state() ?? null;
@@ -203,8 +212,30 @@ const planning = () => live.player && !live.finished;
 /** What the trainer should do now: { power } for ERG, { grade } for free riding, or null. */
 function control() {
   if (live.sport !== 'bike') return null;
-  if (planning()) return live.state.power !== null ? { power: live.state.power } : { grade: live.grade };
-  return live.mode === 'hill' ? { grade: live.grade } : { power: live.erg };
+  const held = w => ({ power: Math.round(w * (1 - guardCut())) });
+  if (planning()) return live.state.power !== null ? held(live.state.power) : { grade: live.grade };
+  return live.mode === 'hill' ? { grade: live.grade } : held(live.erg);
+}
+/** The heart rate guard is offered only in zone 2 work. A treadmill run without a plan counts, because only the runner knows it is easy. */
+function guardable() {
+  const L = live;
+  if (planning()) return !(L.sport === 'bike' && L.state.power === null) && C.zone2Step(L.player.workout, L.state.index, settings.ftp, settings.thrKmh, guardLimit(L.sport));
+  return L.sport === 'run' ? !L.player : L.mode !== 'hill' && C.zone(L.erg / settings.ftp) === 2;
+}
+const guardCut = () => (live.guard.on && live.guard.cut && guardable() ? live.guard.cut : 0);
+/** Belt speed to run at, in km/h: the plan's, lowered by the guard. Without a plan there is one only while the guard holds back. */
+function runGoal() {
+  const base = (planning() && live.state.speedKmh) || (guardCut() ? live.freeBase : null);
+  return base ? base * (1 - guardCut()) : null;
+}
+function runGuard(t) {
+  const L = live, g = L.guard, hr = metrics.get('hr', t), kmh = metrics.get('speedKmh', t), goal = L.sport === 'run' ? runGoal() : null;
+  if (!g.cut) L.freeBase = kmh;
+  const change = g.update(hr, guardLimit(L.sport), guardable(), !goal || !g.cut || kmh <= goal + 0.25);
+  if (!change) return;
+  const to = L.sport === 'bike' ? `${control().power} W` : `${spd(runGoal() ?? L.freeBase ?? 0)} ${speedUnit()}`;
+  banner(L.sport === 'bike' ? `Heart rate ${hr}: ${change < 0 ? 'easing' : 'back up'} to ${to}` : goal || L.freeBase ? `Heart rate ${hr}: set the belt to ${to}` : `Heart rate ${hr}: ${change < 0 ? 'slow down a little' : 'you can speed up a little'}`);
+  beep(change < 0 ? 440 : 620, 180); if (L.sport === 'run') beep(change < 0 ? 440 : 620, 180, 0.25);
 }
 function sendControl(force = false) {
   const c = live && control();
@@ -217,7 +248,7 @@ function sendControl(force = false) {
 }
 function adjust(dir) {
   if (!live) return;
-  if (live.sport === 'run') { if (!live.beltSeen) live.belt = Math.min(Math.max(Math.round((live.belt + dir * 0.1 * (settings.miles ? C.KM_PER_MI : 1)) * 1000) / 1000, 0), 25); }
+  if (live.sport === 'run') { if (live.beltSeen) return; live.belt = live.belt === null ? runGoal() ?? (settings.miles ? 3 * C.KM_PER_MI : 5) : Math.min(Math.max(Math.round((live.belt + dir * 0.1 * (settings.miles ? C.KM_PER_MI : 1)) * 1000) / 1000, 0), 25); metrics.set('speedKmh', live.belt, now(), C.SRC.trainer); }
   else {
     const c = control(), w = dir * settings.step;
     if (c.grade !== undefined) live.grade = Math.min(Math.max(live.grade + dir * 0.5, -5), 15);
@@ -231,21 +262,24 @@ function loop() {
   if (!live) return;
   const t = now(), late = t - live.next;
   if (late > 4) { live.next = t + 1; banner('The app was asleep, so that time was not recorded.'); sendControl(true); paintLive(); return; }
+  if (t - (live.awakeAt ?? t) > 30) { keepAwake(true); live.awakeAt = t; } live.awakeAt ??= t; // in case something else switched it off
   let n = 0;
   while (live && t >= live.next) { tick(Date.now() - (t - live.next) * 1000); live.next += 1; n++; }
   if (n && live) paintLive();
 }
 function tick(dateMs) {
   const t = now(), L = live;
-  if (L.sport === 'run' && !L.beltSeen) metrics.set('speedKmh', L.belt, t, C.SRC.trainer);
+  const blind = L.sport === 'run' && !L.beltSeen && L.belt === null; // no treadmill, and no speed entered
+  if (L.sport === 'run' && !L.beltSeen && !blind) metrics.set('speedKmh', L.belt, t, C.SRC.trainer);
   const p = metrics.get('power', t), cad = metrics.get('cadence', t);
   L.p3.push(p ?? 0); if (L.p3.length > 3) L.p3.shift();
-  const moving = L.sport === 'bike' ? cad > 0 || p > 0 : metrics.get('speedKmh', t) > 0.3;
+  const moving = L.sport === 'bike' ? cad > 0 || p > 0 : blind || metrics.get('speedKmh', t) > 0.3;
   L.still = moving ? 0 : L.still + 1;
   L.auto = settings.autoPause && L.still >= 3;
   if (L.paused || L.auto) { sendControl(); return; }
   if (planning()) {
-    L.player.advance(1, (metrics.get('speedKmh', t) ?? 0) / 3.6);
+    const st = L.state.step; // without a speed, steps set by distance run for their planned time
+    L.player.advance(1, blind ? (st.distanceM || 0) / st.duration : (metrics.get('speedKmh', t) ?? 0) / 3.6);
     const s = L.state = L.player.state();
     if (s.done) {
       L.finished = true; L.erg = Math.round(settings.ftp * 0.5); C.markLap(L.ses, 'After workout');
@@ -257,6 +291,7 @@ function tick(dateMs) {
       L.step = s.index;
     } else if (s.next && s.left <= 3 && s.left > 0) beep(700, 90);
   }
+  runGuard(t);
   sendControl();
   C.recordSample(L.ses, metrics, t, dateMs, control()?.power ?? null);
   if (L.ses.samples.length % 10 === 0) store.put({ ...L.ses, active: true }).catch(e => { logs.push(`Autosave failed: ${e?.message}`); });
@@ -293,10 +328,10 @@ function buildLive() {
   $('#shell').hidden = true;
   const el = $('#live');
   el.hidden = false; el.className = `${live.sport}${wk ? ' plan' : ''}`;
-  el.innerHTML = `<header class="top"><h1 id="msg"></h1><p id="lights"></p></header>
+  el.innerHTML = `<header class="top"><h1 id="msg"></h1><button id="guard" role="switch" hidden><span></span><i></i></button><p id="lights"></p></header>
   <div class="hero">
     <section id="effort"><div class="ends"><span id="mainLabel"></span><span id="mainSub"></span></div><div class="huge"><span id="main">--</span>${bike ? '<small>W</small>' : ''}</div>
-      <div class="ctl"><button data-adj="-1" aria-label="Decrease">−</button><div class="side" id="belt"><span>Belt speed</span><b id="beltV">--</b></div>
+      <div class="ctl"><button data-adj="-1" aria-label="Decrease">−</button><div class="side" id="belt"><span id="beltL">Belt speed</span><b id="beltV">--</b></div>
         <button id="tgtBox"><span id="tgtLabel"></span><b id="tgt">--</b><span id="tgtSub"></span></button><button data-adj="1" aria-label="Increase">+</button></div></section>
     <div class="col"><section class="card clk"><p class="dim" id="clkLabel"></p><div class="big" id="clk">0:00</div><p id="clkSub"></p></section>
       <div class="pair"><section class="card"><p class="dim">Heart rate</p><b id="hr">--</b></section><section class="card"><p class="dim">${bike ? 'Cadence' : settings.miles ? 'Miles' : 'Kilometres'}</p><b id="second">--</b></section></div></div>
@@ -320,6 +355,7 @@ function buildLive() {
         sendControl(true);
       }
     }
+    if (b.id === 'guard') { live.guard.set(!live.guard.on); sendControl(true); banner(live.guard.on ? `Guard on. ${live.sport === 'bike' ? 'Watts ease' : 'You get a lower belt speed'} when heart rate stays over ${guardLimit(live.sport)}.` : 'Guard off'); }
     if (b.id === 'tgtBox' && planning()) adjustWhole();
     if (live) paintLive();
   };
@@ -372,24 +408,27 @@ function paintLive() {
   const doing = s ? s.step.note || stepName(s.step) + nth + (s.step.cadence ? ` at ${s.step.cadence} rpm` : '') : L.finished ? 'Workout done' : L.mode === 'erg' ? 'ERG ride' : L.mode === 'hill' ? 'Free ride' : 'Treadmill run';
   set('msg', L.paused ? 'Paused' : t < L.bannerUntil ? L.banner : L.auto ? (bike ? 'Start pedalling to begin the clock' : 'Start the belt to begin the clock') : s?.cue || doing);
   $('#lights').innerHTML = [bike ? 'trainer' : 'treadmill', 'hr'].map(r => `<span><i class="dot ${sim ? 'connected' : devices[r]?.state || ''}"></i>${sim ? 'Demo' : ROLES[r]}</span>`).join('');
-  const c = control(), panel = f => { const z = f > 0 ? C.zone(f) : 0, e = $('#effort'); e.style.background = z ? ZONES[z - 1] : ''; e.classList.toggle('lit', !!z); return z; };
+  const c = control(), panel = f => { const z = f > 0 ? C.zone(f, L.sport) : 0, e = $('#effort'); e.style.background = z ? ZONES[z - 1] : ''; e.classList.toggle('lit', !!z); return z; };
+  const gd = guardable(), cut = guardCut(), gb = $('#guard');
+  gb.hidden = !gd; gb.setAttribute('aria-checked', L.guard.on); $('span', gb).textContent = `Heart rate guard ${guardLimit(L.sport)}`;
+  const why = cut ? (L.guard.atFloor ? 'Lowest the guard goes' : hr === null ? 'Held, no heart rate' : 'Lowered for heart rate') : '';
   if (bike) {
     const avg = p === null ? null : Math.round(L.p3.reduce((a, b) => a + b, 0) / Math.max(L.p3.length, 1));
     const z = panel(avg / settings.ftp);
     set('mainLabel', 'Power'); set('main', avg ?? '--');
     set('mainSub', z ? `Zone ${z}, ${['easy', 'endurance', 'tempo', 'threshold', 'VO2 max', 'anaerobic', 'sprint'][z - 1]}` : '');
     if (c.power !== undefined) {
-      const o = c.power - (s?.planned ?? c.power);
-      set('tgtLabel', 'ERG target'); set('tgt', c.power); set('tgtSub', !s ? 'Watts' : o ? `${o > 0 ? '+' : '−'}${Math.abs(o)} W from plan` : 'As planned');
+      const o = s ? s.power - s.planned : 0;
+      set('tgtLabel', 'ERG target'); set('tgt', c.power); set('tgtSub', why || (!s ? 'Watts' : o ? `${o > 0 ? '+' : '−'}${Math.abs(o)} W from plan` : 'As planned'));
     } else { set('tgtLabel', 'Hill'); set('tgt', `${c.grade.toFixed(1)}%`); set('tgtSub', 'Gradient'); }
     set('second', cad === null ? '--' : Math.round(cad));
   } else {
-    const goal = s?.speedKmh, off = goal && kmh !== null ? kmh - goal : null;
+    const goal = runGoal(), off = goal && kmh !== null ? kmh - goal : null;
     panel(kmh === null ? 0 : kmh / settings.thrKmh);
     set('mainLabel', `Pace per ${settings.miles ? 'mile' : 'km'}`); set('main', kmh === null ? '--' : pace(kmh));
     set('mainSub', off === null ? '' : Math.abs(off) <= 0.3 ? 'On target' : `${off < 0 ? 'Speed up' : 'Slow down'} by ${spd(Math.abs(off))} ${speedUnit()}`);
-    set('beltV', kmh === null ? '--' : spd(L.beltSeen ? kmh : L.belt));
-    set('tgtLabel', goal ? 'Set the belt to' : 'Average pace'); set('tgt', goal ? `${spd(goal)} ${speedUnit()}` : sm.length ? pace((last.d / sm.length) * 3.6) : '--'); set('tgtSub', '');
+    set('beltV', kmh === null ? '--' : spd(L.beltSeen ? kmh : L.belt)); set('beltL', L.beltSeen || L.belt !== null ? 'Belt speed' : 'Enter belt speed');
+    set('tgtLabel', goal ? 'Set the belt to' : 'Average pace'); set('tgt', goal ? `${spd(goal)} ${speedUnit()}` : sm.length ? pace((last.d / sm.length) * 3.6) : '--'); set('tgtSub', goal ? why : '');
     document.querySelectorAll('[data-adj]').forEach(b => { b.hidden = L.beltSeen; });
     set('second', dst(last?.d ?? 0));
   }
@@ -425,7 +464,7 @@ function profile(g, w, h, wk, max) {
   for (const s of wk.steps) {
     const at = x => C.stepIntensity(s, x, settings.ftp, settings.thrKmh) ?? 0.5;
     const a = at(0), b = at(s.duration), x0 = (t / total) * w, x1 = ((t + s.duration) / total) * w, y = v => h - (Math.min(v, max) / max) * (h - 4);
-    g.fillStyle = s.start ? ZONES[C.zone((a + b) / 2) - 1] : '#4A5158';
+    g.fillStyle = s.start ? ZONES[C.zone((a + b) / 2, wk.sport) - 1] : '#4A5158';
     g.beginPath(); g.moveTo(x0, h); g.lineTo(x0, y(a)); g.lineTo(Math.max(x1 - 1, x0 + 0.5), y(b)); g.lineTo(Math.max(x1 - 1, x0 + 0.5), h); g.fill();
     t += s.duration;
   }
@@ -467,7 +506,7 @@ function history(g, w, h, sm, span) {
 // ---------- Screens ----------
 let tab = 'train';
 const setTab = t => { tab = t; document.querySelectorAll('nav button').forEach(b => ((b.dataset.tab === t || (t === 'workouts' && b.dataset.tab === 'train')) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'))); };
-function render() { setTab(tab); ({ train: viewTrain, workouts: viewWorkouts, history: viewHistory, settings: viewSettings })[tab](); }
+function render() { setTab(tab); ({ train: viewTrain, workouts: viewWorkouts, history: viewHistory, fitness: viewFitness, settings: viewSettings })[tab](); }
 $('nav').onclick = e => { const t = e.target.closest('button')?.dataset.tab; if (t) { tab = t; render(); $('#view').scrollTop = 0; } };
 
 const TICK = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>';
@@ -584,9 +623,9 @@ function connectIcu() {
 async function offerNumbers() {
   let n = {};
   try { n = await fetchNumbers(icu.key); } catch (e) { logs.push(`Numbers: ${e.message}`); }
-  const rows = [['ftp', 'Bike FTP', v => `${v} W`], ['thrKmh', 'Threshold pace', v => `${pace(v)} per ${distUnit()}`], ['maxHr', 'Maximum heart rate', v => v], ['weightKg', 'Weight', v => (settings.miles ? `${Math.round(v * 2.2046226)} lb` : `${v} kg`)]].filter(([k]) => n[k] && Math.abs(n[k] - settings[k]) > (k === 'weightKg' ? 0.5 : 0.05));
+  const rows = [['ftp', 'Bike FTP', v => `${v} W`], ['thrKmh', 'Threshold pace', v => `${pace(v)} per ${distUnit()}`], ['maxHr', 'Maximum heart rate', v => v], ['guardBike', 'Heart rate guard, rides', v => v], ['guardRun', 'Heart rate guard, runs', v => v], ['weightKg', 'Weight', v => (settings.miles ? `${Math.round(v * 2.2046226)} lb` : `${v} kg`)]].filter(([k]) => n[k] && Math.abs(n[k] - (k === 'guardBike' ? guardLimit('bike') : k === 'guardRun' ? guardLimit('run') : settings[k])) > (k === 'weightKg' ? 0.5 : 0.05));
   if (!rows.length || live) return toast(`Connected. ${plan.list.length} planned ${plan.list.length === 1 ? 'workout' : 'workouts'} found.`);
-  dialog(`<h2>Connected. Use your intervals.icu numbers?</h2><p class="dim">They differ from the ones in this app, which set how hard your workouts are.</p><table><thead><tr><th></th><th>This app</th><th>intervals.icu</th></tr></thead><tbody>${rows.map(([k, l, f]) => `<tr><td>${l}</td><td>${f(settings[k])}</td><td>${f(n[k])}</td></tr>`).join('')}</tbody></table>
+  dialog(`<h2>Connected. Use your intervals.icu numbers?</h2><p class="dim">They differ from the ones in this app, which set how hard your workouts are.</p><table><thead><tr><th></th><th>This app</th><th>intervals.icu</th></tr></thead><tbody>${rows.map(([k, l, f]) => `<tr><td>${l}</td><td>${f(k === 'guardBike' ? guardLimit('bike') : k === 'guardRun' ? guardLimit('run') : settings[k])}</td><td>${f(n[k])}</td></tr>`).join('')}</tbody></table>
     <div class="acts"><button class="go" id="use">Use intervals.icu numbers</button><button data-close>Keep mine</button></div>`, d => {
     $('#use', d).onclick = () => { for (const [k] of rows) settings[k] = n[k]; settings.saved = true; local.set('settings', settings); d.close(); render(); };
   });
@@ -718,6 +757,34 @@ async function viewHistory() {
   v.innerHTML = `<h1>History</h1>${all.length ? `<div class="list">${all.map(s => `<button class="wk ends" data-id="${esc(s.id)}"><span><h3>${esc(s.name)}</h3><span class="dim">${new Date(s.start).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}, ${C.clock(s.sum.timer)}, ${dst(s.sum.dist)} ${distUnit()}${s.sum.avgPower ? `, ${s.sum.avgPower} W` : ''}${s.sum.avgHr ? `, ${s.sum.avgHr} bpm` : ''}</span></span>${stravaLine(s)}</button>`).join('')}</div>` : '<p class="dim">Finished rides and runs appear here.</p>'}`;
   v.querySelectorAll('[data-id]').forEach(b => { b.onclick = () => showSession(b.dataset.id); });
 }
+async function viewFitness() {
+  let all = [];
+  try { all = (await store.all()).filter(s => s.sum && !s.active); } catch (e) { toast(`History could not be read: ${e?.message}`); }
+  if (tab !== 'fitness') return;
+  const T = { bike: C.heartTrend(all, 'bike', settings.ftp, settings.thrKmh), run: C.heartTrend(all, 'run', settings.ftp, settings.thrKmh) };
+  const weeks = C.weeklyTime(all), top = Math.max(3600, ...weeks.map(w => w.bike + w.run)), hm = t => `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}`;
+  const card = k => {
+    const { ref, points, change } = T[k], n = Math.round(Math.abs(change ?? 0)), last = points[points.length - 1];
+    if (!points.length) return `<section class="card"><h2>${k === 'bike' ? 'Ride' : 'Run'} heart rate</h2><p class="dim">Appears after a zone 2 ${k === 'bike' ? 'ride' : 'run'} with a heart rate strap. It needs a 10 minute warm-up and then at least 5 steady minutes.</p></section>`;
+    const say = change === null ? 'A trend needs two sessions in the last three weeks and two before them.' : n < 2 ? 'About the same as before the last three weeks.' : `${n} bpm ${change < 0 ? 'lower' : 'higher'} than before the last three weeks${change < 0 ? ', a sign of better endurance' : ''}.`;
+    return `<section class="card"><h2>${k === 'bike' ? `Ride heart rate at ${ref} W` : `Run heart rate at ${pace(ref)} per ${distUnit()}`}</h2><p class="ends"><b class="num">${Math.round(last.hr)}<small> bpm</small></b><span class="${n >= 2 && change < 0 ? 'ok' : 'dim'} say">${say}</span></p><canvas data-t="${k}" aria-label="Heart rate at the same effort for each session, last 12 weeks"></canvas></section>`;
+  };
+  $('#view').innerHTML = `<h1>Fitness</h1><div class="duo even trend">${card('bike')}${card('run')}</div>
+    <section class="card"><div class="ends"><h2>Time per week</h2><p class="small"><span class="bk">Bike</span> <span class="rn">Run</span></p></div><div class="bars wks">${weeks.map((w, i) => `<div>${w.bike + w.run ? `<span>${hm(w.bike + w.run)}</span>` : ''}<i class="r" style="height:${(w.run / top) * 96}px"></i><i class="b" style="height:${(w.bike / top) * 96}px"></i>${w.run + w.bike ? '' : '<i></i>'}<span>${i % 2 ? new Date(w.start).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '&nbsp;'}</span></div>`).join('')}</div></section>
+    <p class="dim small">Uses sessions recorded in this app over the last 12 weeks. Heat, tiredness and caffeine can move heart rate by a few beats, so look at the direction over several weeks and not at one dot.</p>`;
+  document.querySelectorAll('[data-t]').forEach(el => drawTrend(el, T[el.dataset.t].points, el.dataset.t === 'bike' ? ZONES[1] : '#FF8A66'));
+}
+function drawTrend(el, pts, color) {
+  const [g, w, h] = canvas(el), t1 = Date.now(), t0 = t1 - 84 * 864e5, hrs = pts.map(p => p.hr), L = 40, B = 24;
+  const lo = Math.floor((Math.min(...hrs) - 4) / 5) * 5, hi = Math.ceil((Math.max(...hrs) + 4) / 5) * 5, X = t => L + ((t - t0) / (t1 - t0)) * (w - L - 10), Y = v => 8 + ((hi - v) / (hi - lo)) * (h - B - 8);
+  g.font = '14px Archivo, sans-serif'; g.fillStyle = '#A9B0B5'; g.textBaseline = 'middle';
+  const every = hi - lo > 20 ? 10 : 5;
+  for (let v = Math.ceil(lo / every) * every; v <= hi; v += every) { g.fillText(v, 0, Y(v)); g.fillRect(L, Y(v), w - L, 0.5); }
+  g.textBaseline = 'alphabetic';
+  for (const k of [84, 56, 28]) g.fillText(`${k / 7} weeks ago`, X(t1 - k * 864e5), h - 3);
+  line(g, pts.map(p => [X(p.at), Y(p.hr)]), color, 2);
+  g.fillStyle = color; for (const p of pts) { g.beginPath(); g.arc(X(p.at), Y(p.hr), 5, 0, 7); g.fill(); }
+}
 async function showSession(id) {
   const s = await store.get(id);
   if (!s) return render();
@@ -765,21 +832,23 @@ function viewSettings() {
       <section class="card"><div class="ends"><h2>Strava</h2>${strava ? `<span class="ok">${TICK}Connected</span>` : ''}</div><p class="dim">${strava ? 'Sessions of two minutes or more go to Strava when you save them. If you are offline, they go the next time you open the app.' : 'Uploads each session when you save it. You connect once.'}</p>
         ${strava ? check('au', s.autoUpload, 'Upload automatically', 'Every ride and run') : ''}<div class="acts">${strava ? '<button id="soff">Disconnect</button>' : '<button class="go" id="son">Connect Strava</button>'}</div></section>
       <section class="card"><h2>During a session</h2>${check('ap', s.autoPause, 'Pause when I stop', 'Pedals or belt')}${check('snd', s.sound, 'Beeps before intervals', 'Last three seconds')}
-        <label class="opt"><b>Watts per tap</b><select id="step">${[1, 5, 10, 20].map(n => `<option value="${n}" ${n === s.step ? 'selected' : ''}>${n} W</option>`).join('')}</select></label><label class="opt"><b>Units</b><select id="mi"><option value="1" ${s.miles ? 'selected' : ''}>Miles</option><option value="" ${s.miles ? '' : 'selected'}>Kilometres</option></select></label></section>
-      <section class="card"><h2>This iPad</h2><p class="dim">Bluetooth stops if the iPad locks. Before training, set iPad Settings › Display & Brightness › Auto-Lock to Never.</p><p class="dim">History is stored only in this browser, so keep a backup. Sign-ins are left out of it.</p>
+        <label class="opt"><span><b>Heart rate guard, rides</b>Zone 2 limit, bpm</span><input class="mini" id="gb" inputmode="numeric" value="${guardLimit('bike')}"></label><label class="opt"><span><b>Heart rate guard, runs</b>Switch it on during a workout</span><input class="mini" id="gr" inputmode="numeric" value="${guardLimit('run')}"></label><label class="opt"><b>Watts per tap</b><select id="step">${[1, 5, 10, 20].map(n => `<option value="${n}" ${n === s.step ? 'selected' : ''}>${n} W</option>`).join('')}</select></label><label class="opt"><b>Units</b><select id="mi"><option value="1" ${s.miles ? 'selected' : ''}>Miles</option><option value="" ${s.miles ? '' : 'selected'}>Kilometres</option></select></label></section>
+      <section class="card"><h2>This iPad</h2><p class="dim">The screen stays on from the start of a workout until you end it. If it still turns off, switch on the backup, which plays a silent video in a corner.</p>${check('av', s.awakeVideo, 'Backup to keep the screen on', 'Only if you need it')}<p class="dim">History is stored only in this browser, so keep a backup. Sign-ins are left out of it.</p>
         <div class="acts"><button id="bk">Save a backup</button><button id="rs">Restore</button><button id="log">Connection log</button><button id="demo">${sim ? 'Turn demo off' : 'Demo mode'}</button><input type="file" id="rf" hidden></div></section></div>`;
   // Every change is saved at once; a number out of range is explained and not saved.
   const apply = () => {
     const v = id => +$('#' + id).value.replace(',', '.'), thr = C.kmhFromPace($('#thr').value, s.miles), kg = s.miles ? v('wt') / lb : v('wt');
-    const err = !(v('ftp') >= 50 && v('ftp') <= 600) ? 'FTP must be between 50 and 600 watts.' : !thr || thr < 4 || thr > 25 ? 'Enter threshold pace like 7:45.' : !(kg >= 30 && kg <= 200) ? 'Check the weight.' : !(v('mhr') >= 100 && v('mhr') <= 230) ? 'Maximum heart rate must be between 100 and 230.' : '';
+    const err = !(v('ftp') >= 50 && v('ftp') <= 600) ? 'FTP must be between 50 and 600 watts.' : !thr || thr < 4 || thr > 25 ? 'Enter threshold pace like 7:45.' : !(kg >= 30 && kg <= 200) ? 'Check the weight.' : !(v('mhr') >= 100 && v('mhr') <= 230) ? 'Maximum heart rate must be between 100 and 230.' : ![v('gb'), v('gr')].every(x => x >= 80 && x <= 210) ? 'The heart rate guard must be between 80 and 210.' : '';
     $('#serr').textContent = err;
     if (err) return;
+    if (Math.round(v('gb')) !== guardLimit('bike')) s.guardBike = Math.round(v('gb')); // untouched limits keep following the maximum
+    if (Math.round(v('gr')) !== guardLimit('run')) s.guardRun = Math.round(v('gr'));
     const miles = !!$('#mi').value, units = miles !== s.miles;
     if ($('#thr').value !== pace(s.thrKmh)) s.thrKmh = thr; // untouched values keep their full precision
     if (Math.round(v('wt')) !== Math.round(s.miles ? s.weightKg * lb : s.weightKg) || !s.miles) s.weightKg = Math.round(kg * 10) / 10;
-    Object.assign(s, { ftp: Math.round(v('ftp')), maxHr: Math.round(v('mhr')), step: +$('#step').value, miles, autoPause: $('#ap').checked, sound: $('#snd').checked, autoUpload: $('#au') ? $('#au').checked : s.autoUpload, saved: true });
+    Object.assign(s, { ftp: Math.round(v('ftp')), maxHr: Math.round(v('mhr')), step: +$('#step').value, miles, autoPause: $('#ap').checked, sound: $('#snd').checked, awakeVideo: $('#av').checked, autoUpload: $('#au') ? $('#au').checked : s.autoUpload, saved: true });
     toast(local.set('settings', s) ? 'Saved' : 'This browser refused to store settings.');
-    if (units) viewSettings();
+    if (units) viewSettings(); else { $('#gb').value = guardLimit('bike'); $('#gr').value = guardLimit('run'); }
   };
   $('#view').querySelectorAll('input:not([type=file]),select').forEach(e => { e.onchange = apply; });
   const on = (q, f) => { const e = $(q); if (e) e.onclick = f; };
@@ -809,7 +878,7 @@ function viewSettings() {
 
 // ---------- Start ----------
 let resizeTimer;
-window.addEventListener('resize', () => { if (live) return paintLive(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (!live && !$('#dlg').open && (tab === 'train' || tab === 'workouts')) render(); }, 200); });
+window.addEventListener('resize', () => { if (live) return paintLive(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (!live && !$('#dlg').open && ['train', 'workouts', 'fitness'].includes(tab)) render(); }, 200); });
 window.addEventListener('beforeunload', e => { if (live) e.preventDefault(); });
 window.addEventListener('error', e => logs.push(`Error: ${e.message}`));
 window.addEventListener('unhandledrejection', e => logs.push(`Error: ${e.reason?.message || e.reason}`));

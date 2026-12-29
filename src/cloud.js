@@ -43,6 +43,9 @@ export async function fetchNumbers(key) {
   if (ok(run.threshold_pace * 3.6, 4, 25)) o.thrKmh = run.threshold_pace * 3.6; // stored as metres per second
   const hr = Math.max(bike.max_hr || 0, run.max_hr || 0);
   if (ok(hr, 100, 230)) o.maxHr = hr;
+  // The top of zone 2, for the heart rate guard
+  if (ok(bike.hr_zones?.[1], 90, 200)) o.guardBike = Math.round(bike.hr_zones[1]);
+  if (ok(run.hr_zones?.[1], 90, 200)) o.guardRun = Math.round(run.hr_zones[1]);
   if (ok(a?.icu_weight, 30, 200)) o.weightKg = a.icu_weight;
   return o;
 }

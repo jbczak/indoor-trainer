@@ -130,3 +130,36 @@ test('fit export', async () => {
   }
 });
 test('built-ins', () => { const t = C.estimatedTSS(C.BUILT_INS[0], 250); assert.ok(t > 60 && t < 110); assert.equal(C.estimatedTSS(C.BUILT_INS[3], 250), null); });
+
+test('zones for runs follow threshold pace', () => { assert.equal(C.zone(0.8), 3); assert.equal(C.zone(0.8, 'run'), 2); assert.equal(C.zone(0.95, 'run'), 4); });
+test('the guard is offered only in long zone 2 work', () => {
+  const at = (txt, i, sport) => C.zone2Step(C.parseTyped(txt, 'x', sport), i, 200, 12, 140);
+  assert.ok(at('10m 50%, 60m 65%', 1)); assert.ok(!at('10m 50%, 60m 65%', 0));
+  assert.ok(!at('10m 100%, 3m 60%, 10m 100%', 1), 'short recovery'); assert.ok(at('3m 60%, 3m 70%', 0), 'joined easy steps');
+  assert.ok(at('30m 82%', 0, 'run')); assert.ok(!at('30m 95%', 0, 'run'));
+  const hr = m => C.zone2Step({ sport: 'run', steps: [{ duration: 1800, start: null, hrMax: m }] }, 0, 200, 12, 140);
+  assert.ok(hr(143)); assert.ok(!hr(165));
+});
+test('the guard eases, waits, gives back and stops at its floor', () => {
+  const g = new C.HrGuard('bike'), run = (n, hr, on = true, f = true) => { let k = 0; for (let i = 0; i < n; i++) k += Math.abs(g.update(hr, 140, on, f)); return k; };
+  assert.equal(run(300, 170), 0, 'off'); g.set(true);
+  assert.equal(run(59, 150), 0, 'first minute'); assert.equal(run(1, 150), 1); assert.equal(g.cut, 0.05);
+  assert.equal(run(39, 150), 0); assert.equal(run(1, 150), 1);
+  const c = g.cut; run(300, null); assert.equal(g.cut, c, 'strap lost'); run(300, 138); assert.equal(g.cut, c, 'close under the limit');
+  run(100, 170, false); assert.equal(g.cut, c, 'hard work'); run(1500, 160); assert.ok(g.atFloor);
+  run(2000, 120); assert.equal(g.cut, 0); assert.equal(run(300, 160, true, false), 0, 'belt not changed yet'); g.set(false); assert.equal(g.cut, 0);
+});
+test('the guard settles a drifting rider near the limit', () => {
+  const g = new C.HrGuard('bike'); g.set(true); let hr = 100, last = [];
+  for (let t = 0; t < 5400; t++) { const p = 140 * (1 - g.cut); hr += (70 + p * 0.48 + t / 400 - hr) / 45; g.update(Math.round(hr), 140, true); if (t > 3600) last.push(hr); }
+  assert.ok(Math.max(...last) < 143 && Math.min(...last) > 131, `${Math.min(...last)} to ${Math.max(...last)}`);
+});
+const mk = (daysAgo, sport, x, hr, mins = 30) => ({ id: 'q' + daysAgo + sport, sport, start: Date.now() - daysAgo * 864e5, sum: { timer: mins * 60 }, samples: Array.from({ length: mins * 60 }, () => ({ p: sport === 'bike' ? x : null, v: sport === 'run' ? x / 3.6 : null, h: hr })) });
+test('fitness trend compares the same effort', () => {
+  const l = [mk(60, 'bike', 130, 142), mk(45, 'bike', 130, 141), mk(10, 'bike', 130, 134), mk(3, 'bike', 135, 137), mk(2, 'bike', 200, 170), mk(1, 'bike', 130, 100, 12), { ...mk(1, 'bike', 130, 90), demo: true }, mk(5, 'run', 9.8, 145)];
+  const t = C.heartTrend(l, 'bike', 200, 12);
+  assert.equal(t.ref, 130); assert.equal(t.points.length, 4); assert.ok(Math.abs(t.change + 7) < 0.6, String(t.change));
+  const r = C.heartTrend(l, 'run', 200, 12); assert.equal(r.points.length, 1); assert.equal(r.change, null);
+  assert.deepEqual(C.heartTrend([], 'run', 200, 12).points, []);
+  const w = C.weeklyTime(l); assert.equal(w.length, 12); assert.ok(w.reduce((a, b) => a + b.run, 0) === 1800);
+});

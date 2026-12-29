@@ -70,7 +70,7 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
   // A short ERG workout from start to finish
   await page.click('#type'); await page.fill('#n', 'Mini'); await page.fill('#t', '8s 50%, 8s 100%, 60s 60%'); await page.click('#ok'); await page.click('#go');
   await wait(4000);
-  assert.equal(await F(() => fake.target), 125); assert.equal(await text('#tgt'), '125');
+  assert.equal(await F(() => fake.target), 125); assert.equal(await text('#tgt'), '125'); assert.equal(await F(() => fake.awake), true, 'screen kept on');
   await page.click('[data-adj="1"]'); await page.click('[data-adj="1"]'); await wait(300);
   assert.equal(await F(() => fake.target), 135); assert.match(await text('#tgtSub'), /\+10 W from plan/);
   await wait(6000);
@@ -101,7 +101,7 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
   assert.equal(await page.getAttribute('#sv a', 'href'), 'https://www.strava.com/activities/987'); assert.equal(cloud.uploads, 1);
   await F(() => dispatchEvent(new Event('online'))); await wait(500); assert.equal(cloud.uploads, 1, 'never uploaded twice');
   const nums = await F(() => [...document.querySelectorAll('.stats b')].every(b => b.scrollWidth <= b.clientWidth + 1)); assert.ok(nums);
-  assert.deepEqual((await F(() => fake.writes)).at(-1), [1], 'control released');
+  assert.deepEqual((await F(() => fake.writes)).at(-1), [1], 'control released'); assert.equal(await F(() => fake.awake), false, 'screen may sleep again');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dl')]); const fit = path.join(shots || '/tmp', 'e2e.fit'); await dl.saveAs(fit);
   assert.match(dl.suggestedFilename(), /IndoorRide\.fit$/);
   const { fitDecode } = await import(root + '/src/core.js'); const m = fitDecode(new Uint8Array(fs.readFileSync(fit)));
@@ -118,12 +118,14 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
   await page.click('[data-tab=train]'); await page.click('[data-mode=hill]'); await wait(500); await page.click('[data-adj="1"]'); await wait(400);
   assert.deepEqual((await F(() => fake.writes)).at(-1), [0x11, 0, 0, 150, 0, 40, 51]); await page.click('[data-do=end]'); await page.click('#d');
   await page.click('[data-dev=treadmill]'); await page.click('#off'); await page.click('[data-mode=run]'); await page.click('#f'); await wait(2500);
-  assert.ok(await page.isVisible('[data-adj="1"]')); await shot('live-run-manual'); await fits('manual run'); await page.click('[data-adj="1"]'); await wait(1300); assert.equal(await text('#beltV'), '5.1'); await page.click('[data-do=end]'); await page.click('#d');
+  // Nothing paired: no invented speed, but the clock runs
+  assert.equal(await text('#beltV'), '--'); assert.equal(await text('#main'), '--'); assert.notEqual(await text('#clk'), '0:00'); assert.equal(await text('#second'), '0.00'); await shot('live-run-manual'); await fits('manual run');
+  await page.click('[data-adj="1"]'); await wait(300); assert.equal(await text('#beltV'), '3.0'); await page.click('[data-adj="1"]'); await wait(1300); assert.equal(await text('#beltV'), '3.1'); await page.click('[data-do=end]'); await page.click('#d');
   assert.deepEqual(await F(() => fake.violations.filter(v => v === 'overlap')), []);
 
   // A planned run from the calendar, with intervals.icu unreachable: the stored plan still works
   cloud.icuDown = true; await page.click('[data-tab=train]'); await page.click('#lib'); await page.click('#sync'); await wait(400); await page.click('.wk >> nth=1'); await page.click('#go'); await page.click('#f'); await wait(3500);
-  assert.match(await text('#tgt'), /5\.6 mph/); assert.match(await text('#mainSub'), /Speed up|Slow down|On target/); await shot('live-run-plan'); await fits('planned run');
+  assert.match(await text('#tgt'), /5\.6 mph/); assert.equal(await text('#main'), '--'); assert.equal(await text('#mainSub'), ''); await shot('live-run-blind'); await page.click('[data-adj="1"]'); await wait(300); assert.match(await text('#mainSub'), /On target/); await shot('live-run-plan'); await fits('planned run');
   await page.setViewportSize({ width: 744, height: 1060 }); await wait(400); await shot('live-run-portrait'); await fits('run portrait'); await page.setViewportSize({ width: 1133, height: 690 });
   await page.click('[data-do=end]'); await page.click('#d');
   // Nothing secret in the backup or the log
