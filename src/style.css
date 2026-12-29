@@ -55,6 +55,7 @@ dialog::backdrop{background:#000b}dialog>*+*{margin-top:14px}dialog>h2{font-size
 section .bars.wks{grid-template-columns:repeat(12,1fr);max-width:none;height:156px;flex:none}.wks span{white-space:nowrap}.opt .mini{width:92px;margin:0;text-align:center;font-weight:600}
 #guard{min-height:44px;padding:0 8px 0 18px;gap:12px;font-size:16px;margin-left:auto;flex:none}#guard i{width:46px;height:28px;border-radius:99px;background:#4A5158;position:relative;transition:background .2s}#guard i::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .2s}#guard[aria-checked=true] i{background:var(--ok)}#guard[aria-checked=true] i::after{transform:translateX(18px)}
 #awake{position:fixed;left:2px;bottom:2px;width:4px;height:4px;opacity:.05;pointer-events:none;z-index:5}
+#lights{align-items:center}#lights button{min-height:44px;font-size:16px;padding:0 16px;color:var(--hot);white-space:nowrap}#lights span{white-space:nowrap}
 /* Live screen: everything fits on one screen, no scrolling with sweaty hands. */
 #live{position:fixed;inset:0;background:var(--bg);display:grid;grid-template-rows:auto minmax(0,1fr) minmax(70px,17vh) auto;gap:16px;
 padding:calc(18px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left))}

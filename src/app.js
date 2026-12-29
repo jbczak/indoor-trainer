@@ -187,7 +187,7 @@ function banner(t) { if (live) { live.banner = t; live.bannerUntil = now() + 6; 
 function begin(mode, workout, force = false) {
   const sport = workout?.sport ?? (mode === 'run' ? 'run' : 'bike'), role = sport === 'bike' ? 'trainer' : 'treadmill';
   if (!connected(role) && !force) {
-    return dialog(`<h2>${ROLES[role]} not connected</h2><p class="dim">${sport === 'bike' ? 'Without it there is no power reading and ERG cannot set the resistance.' : 'Without it there is no speed or distance. You can enter the belt speed yourself with the + and − buttons.'}</p>
+    return dialog(`<h2>${ROLES[role]} not connected</h2><p class="dim">${sport === 'bike' ? 'Without it there is no power reading and ERG cannot set the resistance.' : 'Connect it and the app shows the belt speed the treadmill sends. Turn it on first, and close Zwift and the KS Fit app. Without it there is no speed or distance unless you enter the speed yourself.'}</p>
       <div class="acts"><button class="go" id="c">Connect ${ROLES[role].toLowerCase()}</button><button id="f">Start anyway</button><button data-close>Cancel</button></div>`, d => {
       $('#c', d).onclick = () => connect(role); $('#f', d).onclick = () => { closeDialog(); begin(mode, workout, true); };
     });
@@ -355,6 +355,7 @@ function buildLive() {
         sendControl(true);
       }
     }
+    if (b.dataset.pair) return connect(b.dataset.pair); // straight from the tap, as the picker requires
     if (b.id === 'guard') { live.guard.set(!live.guard.on); sendControl(true); banner(live.guard.on ? `Guard on. ${live.sport === 'bike' ? 'Watts ease' : 'You get a lower belt speed'} when heart rate stays over ${guardLimit(live.sport)}.` : 'Guard off'); }
     if (b.id === 'tgtBox' && planning()) adjustWhole();
     if (live) paintLive();
@@ -406,8 +407,9 @@ function paintLive() {
   if (s && L.numbered !== L.player.workout) { L.numbered = L.player.workout; L.hard = L.numbered.steps.map((x, i) => (x.kind === 'active' ? i : -1)).filter(i => i >= 0); }
   const nth = s && L.hard.length > 1 && L.hard.includes(s.index) ? ` ${L.hard.indexOf(s.index) + 1} of ${L.hard.length}` : '';
   const doing = s ? s.step.note || stepName(s.step) + nth + (s.step.cadence ? ` at ${s.step.cadence} rpm` : '') : L.finished ? 'Workout done' : L.mode === 'erg' ? 'ERG ride' : L.mode === 'hill' ? 'Free ride' : 'Treadmill run';
-  set('msg', L.paused ? 'Paused' : t < L.bannerUntil ? L.banner : L.auto ? (bike ? 'Start pedalling to begin the clock' : 'Start the belt to begin the clock') : s?.cue || doing);
-  $('#lights').innerHTML = [bike ? 'trainer' : 'treadmill', 'hr'].map(r => `<span><i class="dot ${sim ? 'connected' : devices[r]?.state || ''}"></i>${sim ? 'Demo' : ROLES[r]}</span>`).join('');
+  set('msg', L.paused ? 'Paused' : t < L.bannerUntil ? L.banner : L.auto ? (bike ? 'Start pedalling to begin the clock' : connected('treadmill') && metrics.get('speedKmh', t) === null ? 'Waiting for the treadmill to send its speed' : 'Start the belt to begin the clock') : s?.cue || doing);
+const lights = [bike ? 'trainer' : 'treadmill', 'hr'].map(r => (sim || devices[r] ? `<span><i class="dot ${sim ? 'connected' : devices[r].state}"></i>${sim ? 'Demo' : ROLES[r]}</span>` : `<button data-pair="${r}">Pair ${ROLES[r].toLowerCase()}</button>`)).join('');
+  if (L.lights !== lights) { L.lights = lights; $('#lights').innerHTML = lights; } // redrawn only on change, so that a tap is never lost
   const c = control(), panel = f => { const z = f > 0 ? C.zone(f, L.sport) : 0, e = $('#effort'); e.style.background = z ? ZONES[z - 1] : ''; e.classList.toggle('lit', !!z); return z; };
   const gd = guardable(), cut = guardCut(), gb = $('#guard');
   gb.hidden = !gd; gb.setAttribute('aria-checked', L.guard.on); $('span', gb).textContent = `Heart rate guard ${guardLimit(L.sport)}`;
@@ -427,7 +429,7 @@ function paintLive() {
     panel(kmh === null ? 0 : kmh / settings.thrKmh);
     set('mainLabel', `Pace per ${settings.miles ? 'mile' : 'km'}`); set('main', kmh === null ? '--' : pace(kmh));
     set('mainSub', off === null ? '' : Math.abs(off) <= 0.3 ? 'On target' : `${off < 0 ? 'Speed up' : 'Slow down'} by ${spd(Math.abs(off))} ${speedUnit()}`);
-    set('beltV', kmh === null ? '--' : spd(L.beltSeen ? kmh : L.belt)); set('beltL', L.beltSeen || L.belt !== null ? 'Belt speed' : 'Enter belt speed');
+    set('beltV', kmh === null ? '--' : spd(L.beltSeen ? kmh : L.belt)); set('beltL', L.beltSeen ? (kmh === null ? 'Waiting for treadmill' : 'Belt speed') : L.belt !== null ? 'Speed you entered' : 'Enter belt speed');
     set('tgtLabel', goal ? 'Set the belt to' : 'Average pace'); set('tgt', goal ? `${spd(goal)} ${speedUnit()}` : sm.length ? pace((last.d / sm.length) * 3.6) : '--'); set('tgtSub', goal ? why : '');
     document.querySelectorAll('[data-adj]').forEach(b => { b.hidden = L.beltSeen; });
     set('second', dst(last?.d ?? 0));

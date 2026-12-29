@@ -65,6 +65,7 @@ dialog::backdrop{background:#000b}dialog>*+*{margin-top:14px}dialog>h2{font-size
 section .bars.wks{grid-template-columns:repeat(12,1fr);max-width:none;height:156px;flex:none}.wks span{white-space:nowrap}.opt .mini{width:92px;margin:0;text-align:center;font-weight:600}
 #guard{min-height:44px;padding:0 8px 0 18px;gap:12px;font-size:16px;margin-left:auto;flex:none}#guard i{width:46px;height:28px;border-radius:99px;background:#4A5158;position:relative;transition:background .2s}#guard i::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .2s}#guard[aria-checked=true] i{background:var(--ok)}#guard[aria-checked=true] i::after{transform:translateX(18px)}
 #awake{position:fixed;left:2px;bottom:2px;width:4px;height:4px;opacity:.05;pointer-events:none;z-index:5}
+#lights{align-items:center}#lights button{min-height:44px;font-size:16px;padding:0 16px;color:var(--hot);white-space:nowrap}#lights span{white-space:nowrap}
 /* Live screen: everything fits on one screen, no scrolling with sweaty hands. */
 #live{position:fixed;inset:0;background:var(--bg);display:grid;grid-template-rows:auto minmax(0,1fr) minmax(70px,17vh) auto;gap:16px;
 padding:calc(18px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left))}
@@ -1018,7 +1019,7 @@ const PLAN = {
 };
 const FILTERS = {
   trainer: [{ services: [S.ftms] }, { services: [S.power] }, { namePrefix: 'KICKR' }, { namePrefix: 'Wahoo' }],
-  treadmill: [{ services: [S.ftms] }, { services: [S.pad] }, { services: [S.rsc] }, { namePrefix: 'WalkingPad' }, { namePrefix: 'KS-' }],
+  treadmill: [{ services: [S.ftms] }, { services: [S.pad] }, { services: [S.rsc] }, { namePrefix: 'WalkingPad' }, { namePrefix: 'KS-' }, { namePrefix: 'KingSmith' }, { namePrefix: 'KINGSMITH' }],
   hr: [{ services: [S.hr] }, { namePrefix: 'Polar' }, { namePrefix: 'COROS' }],
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -1046,10 +1047,10 @@ class Device {
   log(m) { this.onEvent('log', `${this.name}: ${m}`); }
   setState(s) { if (this.state !== s) { this.state = s; this.onEvent('state', s); } }
   resetLink() {
-    clearInterval(this.poll);
+    clearInterval(this.poll); clearTimeout(this.watch);
     this.settle?.(null);
     this.chars = {}; this.chain = Promise.resolve(); this.queue = []; this.pumping = false; this.hasControl = false;
-    this.cadence = new CadenceCalc(); this.ftmsPower = false; this.ftmsCadence = false; this.ftmsSpeed = false; this.simReady = false;
+    this.cadence = new CadenceCalc(); this.ftmsPower = false; this.ftmsCadence = false; this.ftmsSpeed = false; this.heard = false; this.seen = {}; this.simReady = false;
   }
 
   /** Connects, and keeps retrying with a growing delay until forget() is called. */
@@ -1064,6 +1065,7 @@ class Device {
         this.error = null;
         this.setState('connected');
         this.log(`Connected over ${this.protocol}`);
+        if (this.role === 'treadmill') this.watchBelt();
         if (this.role === 'trainer') await this.takeControl();
         if (live()) this.onEvent('ready');
         return;
@@ -1081,6 +1083,7 @@ class Device {
   async open(live) {
     const server = await timeout(this.raw.gatt.connect(), 20000, 'Connecting');
     let usable = 0;
+    if (this.role === 'treadmill') await wait(400); // KingSmith belts ignore subscriptions that come too soon
     for (const [su, cus] of PLAN[this.role]) {
       let svc;
       try { svc = await timeout(server.getPrimaryService(su), 8000, 'Reading the device'); } catch { continue; }
@@ -1094,6 +1097,7 @@ class Device {
           if (cu !== C.padWrite) {
             c.addEventListener('characteristicvaluechanged', e => { if (live()) this.data(cu, e.target.value); });
             await timeout(c.startNotifications(), 8000, 'Subscribing');
+            if (this.role === 'treadmill') await wait(200);
           }
           this.chars[cu] = c;
           if ([C.bike, C.power, C.treadmill, C.rsc, C.padNotify, C.hr].includes(cu)) usable++;
@@ -1106,8 +1110,35 @@ class Device {
     if (pad && !this.chars[C.treadmill]) this.poll = setInterval(() => this.write(pad, WALKINGPAD_STATUS_REQUEST, true).catch(() => {}), 1000);
   }
 
+  /**
+   * KingSmith belts sometimes accept a subscription and then send nothing. Subscribe again after 4 s of silence,
+   * and start the connection over if that does not help either.
+   */
+  watchBelt(tries = 0) {
+    const gen = this.gen;
+    clearTimeout(this.watch);
+    this.watch = setTimeout(async () => {
+      if (!this.wanted || gen !== this.gen || this.state !== 'connected') return;
+      if (this.heard) { this.heard = false; this.redials = 0; return this.watchBelt(); }
+      const chars = [C.treadmill, C.rsc, C.padNotify].map(u => this.chars[u]).filter(Boolean);
+      const redial = tries >= 2 && (this.redials || 0) < 2; // a belt that is silent while it stands still must not be redialled forever
+      if (tries < 3) this.log(`No belt data, ${redial ? 'reconnecting' : 'subscribing again'}`);
+      if (redial) { this.redials = (this.redials || 0) + 1; this.gen++; try { this.raw.gatt.disconnect(); } catch { /* closed */ } this.resetLink(); this.setState('connecting'); await wait(1000); if (this.wanted && this.state === 'connecting') this.run(); return; }
+      for (const c of chars) {
+        try { await timeout(c.stopNotifications(), 4000, 'Unsubscribing'); } catch { /* it may not have been on */ }
+        await wait(300);
+        try { await timeout(c.startNotifications(), 8000, 'Subscribing'); } catch (e) { this.log(`Subscribing failed: ${e?.message || e}`); }
+      }
+      if (gen === this.gen) this.watchBelt(tries + 1);
+    }, tries < 3 ? 4000 : 10000);
+  }
+
   data(cu, v) {
     if (!v) return;
+    if (this.role === 'treadmill') {
+      this.heard = true;
+      if ((this.seen[cu] = (this.seen[cu] || 0) + 1) <= 2) this.log(`${cu.slice(4, 8)} says ${[...new Uint8Array(v.buffer, v.byteOffset, v.byteLength)].map(b => b.toString(16).padStart(2, '0')).join(' ')}`);
+    }
     const emit = (t, x) => x && this.onEvent(t, x);
     if (cu === C.bike) {
       const d = parseBike(v);
@@ -1121,7 +1152,7 @@ class Device {
       if (!this.ftmsPower) o.power = m.power; // one source only, or the number flickers
       if (m.crankRevs != null && m.crankTime != null && !this.ftmsCadence) o.cadence = this.cadence.update(m.crankRevs, m.crankTime);
       emit('bike', o);
-    } else if (cu === C.treadmill) { this.ftmsSpeed = true; emit('treadmill', parseTreadmill(v)); }
+    } else if (cu === C.treadmill) { const d = parseTreadmill(v); if (d?.speedKmh != null) this.ftmsSpeed = true; emit('treadmill', d); }
     else if (cu === C.padNotify) { if (!this.ftmsSpeed) emit('treadmill', parseWalkingPad(v)); }
     else if (cu === C.rsc) { if (!this.ftmsSpeed) emit('treadmill', parseRSC(v)); }
     else if (cu === C.hr) emit('hr', parseHeartRate(v));
@@ -1513,7 +1544,7 @@ function banner(t) { if (live) { live.banner = t; live.bannerUntil = now() + 6; 
 function begin(mode, workout, force = false) {
   const sport = workout?.sport ?? (mode === 'run' ? 'run' : 'bike'), role = sport === 'bike' ? 'trainer' : 'treadmill';
   if (!connected(role) && !force) {
-    return dialog(`<h2>${ROLES[role]} not connected</h2><p class="dim">${sport === 'bike' ? 'Without it there is no power reading and ERG cannot set the resistance.' : 'Without it there is no speed or distance. You can enter the belt speed yourself with the + and − buttons.'}</p>
+    return dialog(`<h2>${ROLES[role]} not connected</h2><p class="dim">${sport === 'bike' ? 'Without it there is no power reading and ERG cannot set the resistance.' : 'Connect it and the app shows the belt speed the treadmill sends. Turn it on first, and close Zwift and the KS Fit app. Without it there is no speed or distance unless you enter the speed yourself.'}</p>
       <div class="acts"><button class="go" id="c">Connect ${ROLES[role].toLowerCase()}</button><button id="f">Start anyway</button><button data-close>Cancel</button></div>`, d => {
       $('#c', d).onclick = () => connect(role); $('#f', d).onclick = () => { closeDialog(); begin(mode, workout, true); };
     });
@@ -1681,6 +1712,7 @@ function buildLive() {
         sendControl(true);
       }
     }
+    if (b.dataset.pair) return connect(b.dataset.pair); // straight from the tap, as the picker requires
     if (b.id === 'guard') { live.guard.set(!live.guard.on); sendControl(true); banner(live.guard.on ? `Guard on. ${live.sport === 'bike' ? 'Watts ease' : 'You get a lower belt speed'} when heart rate stays over ${guardLimit(live.sport)}.` : 'Guard off'); }
     if (b.id === 'tgtBox' && planning()) adjustWhole();
     if (live) paintLive();
@@ -1732,8 +1764,9 @@ function paintLive() {
   if (s && L.numbered !== L.player.workout) { L.numbered = L.player.workout; L.hard = L.numbered.steps.map((x, i) => (x.kind === 'active' ? i : -1)).filter(i => i >= 0); }
   const nth = s && L.hard.length > 1 && L.hard.includes(s.index) ? ` ${L.hard.indexOf(s.index) + 1} of ${L.hard.length}` : '';
   const doing = s ? s.step.note || stepName(s.step) + nth + (s.step.cadence ? ` at ${s.step.cadence} rpm` : '') : L.finished ? 'Workout done' : L.mode === 'erg' ? 'ERG ride' : L.mode === 'hill' ? 'Free ride' : 'Treadmill run';
-  set('msg', L.paused ? 'Paused' : t < L.bannerUntil ? L.banner : L.auto ? (bike ? 'Start pedalling to begin the clock' : 'Start the belt to begin the clock') : s?.cue || doing);
-  $('#lights').innerHTML = [bike ? 'trainer' : 'treadmill', 'hr'].map(r => `<span><i class="dot ${sim ? 'connected' : devices[r]?.state || ''}"></i>${sim ? 'Demo' : ROLES[r]}</span>`).join('');
+  set('msg', L.paused ? 'Paused' : t < L.bannerUntil ? L.banner : L.auto ? (bike ? 'Start pedalling to begin the clock' : connected('treadmill') && metrics.get('speedKmh', t) === null ? 'Waiting for the treadmill to send its speed' : 'Start the belt to begin the clock') : s?.cue || doing);
+const lights = [bike ? 'trainer' : 'treadmill', 'hr'].map(r => (sim || devices[r] ? `<span><i class="dot ${sim ? 'connected' : devices[r].state}"></i>${sim ? 'Demo' : ROLES[r]}</span>` : `<button data-pair="${r}">Pair ${ROLES[r].toLowerCase()}</button>`)).join('');
+  if (L.lights !== lights) { L.lights = lights; $('#lights').innerHTML = lights; } // redrawn only on change, so that a tap is never lost
   const c = control(), panel = f => { const z = f > 0 ? C.zone(f, L.sport) : 0, e = $('#effort'); e.style.background = z ? ZONES[z - 1] : ''; e.classList.toggle('lit', !!z); return z; };
   const gd = guardable(), cut = guardCut(), gb = $('#guard');
   gb.hidden = !gd; gb.setAttribute('aria-checked', L.guard.on); $('span', gb).textContent = `Heart rate guard ${guardLimit(L.sport)}`;
@@ -1753,7 +1786,7 @@ function paintLive() {
     panel(kmh === null ? 0 : kmh / settings.thrKmh);
     set('mainLabel', `Pace per ${settings.miles ? 'mile' : 'km'}`); set('main', kmh === null ? '--' : pace(kmh));
     set('mainSub', off === null ? '' : Math.abs(off) <= 0.3 ? 'On target' : `${off < 0 ? 'Speed up' : 'Slow down'} by ${spd(Math.abs(off))} ${speedUnit()}`);
-    set('beltV', kmh === null ? '--' : spd(L.beltSeen ? kmh : L.belt)); set('beltL', L.beltSeen || L.belt !== null ? 'Belt speed' : 'Enter belt speed');
+    set('beltV', kmh === null ? '--' : spd(L.beltSeen ? kmh : L.belt)); set('beltL', L.beltSeen ? (kmh === null ? 'Waiting for treadmill' : 'Belt speed') : L.belt !== null ? 'Speed you entered' : 'Enter belt speed');
     set('tgtLabel', goal ? 'Set the belt to' : 'Average pace'); set('tgt', goal ? `${spd(goal)} ${speedUnit()}` : sm.length ? pace((last.d / sm.length) * 3.6) : '--'); set('tgtSub', goal ? why : '');
     document.querySelectorAll('[data-adj]').forEach(b => { b.hidden = L.beltSeen; });
     set('second', dst(last?.d ?? 0));

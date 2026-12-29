@@ -20,7 +20,7 @@ const PLAN = {
 };
 const FILTERS = {
   trainer: [{ services: [S.ftms] }, { services: [S.power] }, { namePrefix: 'KICKR' }, { namePrefix: 'Wahoo' }],
-  treadmill: [{ services: [S.ftms] }, { services: [S.pad] }, { services: [S.rsc] }, { namePrefix: 'WalkingPad' }, { namePrefix: 'KS-' }],
+  treadmill: [{ services: [S.ftms] }, { services: [S.pad] }, { services: [S.rsc] }, { namePrefix: 'WalkingPad' }, { namePrefix: 'KS-' }, { namePrefix: 'KingSmith' }, { namePrefix: 'KINGSMITH' }],
   hr: [{ services: [S.hr] }, { namePrefix: 'Polar' }, { namePrefix: 'COROS' }],
 };
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -48,10 +48,10 @@ export class Device {
   log(m) { this.onEvent('log', `${this.name}: ${m}`); }
   setState(s) { if (this.state !== s) { this.state = s; this.onEvent('state', s); } }
   resetLink() {
-    clearInterval(this.poll);
+    clearInterval(this.poll); clearTimeout(this.watch);
     this.settle?.(null);
     this.chars = {}; this.chain = Promise.resolve(); this.queue = []; this.pumping = false; this.hasControl = false;
-    this.cadence = new CadenceCalc(); this.ftmsPower = false; this.ftmsCadence = false; this.ftmsSpeed = false; this.simReady = false;
+    this.cadence = new CadenceCalc(); this.ftmsPower = false; this.ftmsCadence = false; this.ftmsSpeed = false; this.heard = false; this.seen = {}; this.simReady = false;
   }
 
   /** Connects, and keeps retrying with a growing delay until forget() is called. */
@@ -66,6 +66,7 @@ export class Device {
         this.error = null;
         this.setState('connected');
         this.log(`Connected over ${this.protocol}`);
+        if (this.role === 'treadmill') this.watchBelt();
         if (this.role === 'trainer') await this.takeControl();
         if (live()) this.onEvent('ready');
         return;
@@ -83,6 +84,7 @@ export class Device {
   async open(live) {
     const server = await timeout(this.raw.gatt.connect(), 20000, 'Connecting');
     let usable = 0;
+    if (this.role === 'treadmill') await wait(400); // KingSmith belts ignore subscriptions that come too soon
     for (const [su, cus] of PLAN[this.role]) {
       let svc;
       try { svc = await timeout(server.getPrimaryService(su), 8000, 'Reading the device'); } catch { continue; }
@@ -96,6 +98,7 @@ export class Device {
           if (cu !== C.padWrite) {
             c.addEventListener('characteristicvaluechanged', e => { if (live()) this.data(cu, e.target.value); });
             await timeout(c.startNotifications(), 8000, 'Subscribing');
+            if (this.role === 'treadmill') await wait(200);
           }
           this.chars[cu] = c;
           if ([C.bike, C.power, C.treadmill, C.rsc, C.padNotify, C.hr].includes(cu)) usable++;
@@ -108,8 +111,35 @@ export class Device {
     if (pad && !this.chars[C.treadmill]) this.poll = setInterval(() => this.write(pad, WALKINGPAD_STATUS_REQUEST, true).catch(() => {}), 1000);
   }
 
+  /**
+   * KingSmith belts sometimes accept a subscription and then send nothing. Subscribe again after 4 s of silence,
+   * and start the connection over if that does not help either.
+   */
+  watchBelt(tries = 0) {
+    const gen = this.gen;
+    clearTimeout(this.watch);
+    this.watch = setTimeout(async () => {
+      if (!this.wanted || gen !== this.gen || this.state !== 'connected') return;
+      if (this.heard) { this.heard = false; this.redials = 0; return this.watchBelt(); }
+      const chars = [C.treadmill, C.rsc, C.padNotify].map(u => this.chars[u]).filter(Boolean);
+      const redial = tries >= 2 && (this.redials || 0) < 2; // a belt that is silent while it stands still must not be redialled forever
+      if (tries < 3) this.log(`No belt data, ${redial ? 'reconnecting' : 'subscribing again'}`);
+      if (redial) { this.redials = (this.redials || 0) + 1; this.gen++; try { this.raw.gatt.disconnect(); } catch { /* closed */ } this.resetLink(); this.setState('connecting'); await wait(1000); if (this.wanted && this.state === 'connecting') this.run(); return; }
+      for (const c of chars) {
+        try { await timeout(c.stopNotifications(), 4000, 'Unsubscribing'); } catch { /* it may not have been on */ }
+        await wait(300);
+        try { await timeout(c.startNotifications(), 8000, 'Subscribing'); } catch (e) { this.log(`Subscribing failed: ${e?.message || e}`); }
+      }
+      if (gen === this.gen) this.watchBelt(tries + 1);
+    }, tries < 3 ? 4000 : 10000);
+  }
+
   data(cu, v) {
     if (!v) return;
+    if (this.role === 'treadmill') {
+      this.heard = true;
+      if ((this.seen[cu] = (this.seen[cu] || 0) + 1) <= 2) this.log(`${cu.slice(4, 8)} says ${[...new Uint8Array(v.buffer, v.byteOffset, v.byteLength)].map(b => b.toString(16).padStart(2, '0')).join(' ')}`);
+    }
     const emit = (t, x) => x && this.onEvent(t, x);
     if (cu === C.bike) {
       const d = parseBike(v);
@@ -123,7 +153,7 @@ export class Device {
       if (!this.ftmsPower) o.power = m.power; // one source only, or the number flickers
       if (m.crankRevs != null && m.crankTime != null && !this.ftmsCadence) o.cadence = this.cadence.update(m.crankRevs, m.crankTime);
       emit('bike', o);
-    } else if (cu === C.treadmill) { this.ftmsSpeed = true; emit('treadmill', parseTreadmill(v)); }
+    } else if (cu === C.treadmill) { const d = parseTreadmill(v); if (d?.speedKmh != null) this.ftmsSpeed = true; emit('treadmill', d); }
     else if (cu === C.padNotify) { if (!this.ftmsSpeed) emit('treadmill', parseWalkingPad(v)); }
     else if (cu === C.rsc) { if (!this.ftmsSpeed) emit('treadmill', parseRSC(v)); }
     else if (cu === C.hr) emit('hr', parseHeartRate(v));

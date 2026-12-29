@@ -13,6 +13,16 @@ const http = require('http'), fs = require('fs'), path = require('path'), assert
   const write = async (n, t, s) => { await p.click('[data-tab=train]'); await p.click('#lib'); await p.click('#type'); await p.fill('#n', n); await p.fill('#t', t); await p.selectOption('#s', s); await p.click('#ok'); await p.click('#go'); await wait(700); };
   const quit = async () => { await p.click('[data-do=end]'); await p.click('#d'); if (await p.isVisible('#d')) await p.click('#d'); await p.waitForSelector('#shell:not([hidden])'); };
   const fits = async n => assert.ok(await F(() => { const g = document.querySelector('#guard').getBoundingClientRect(), l = document.querySelector('#lights').getBoundingClientRect(), m = document.querySelector('#msg').getBoundingClientRect(); return g.right <= l.left && m.right <= g.left && l.right <= innerWidth && [...document.querySelectorAll('.hero section')].every(s => s.getBoundingClientRect().bottom < document.querySelector('#chart').getBoundingClientRect().top); }), n);
+  // A run started before pairing: pair from the workout screen, and the belt's own speed takes over
+  await p.click('[data-mode=run]'); await p.click('#f'); await wait(1200); assert.equal(await text('#beltV'), '--'); await shot('pair-live');
+  await F(() => { fake.belt = 8.05; fake.pad.deaf = 1; }); await p.click('[data-pair=treadmill]'); await wait(1500);
+  assert.equal(await text('#beltL'), 'Enter belt speed'); // the treadmill ignored the first subscription
+  await p.waitForFunction(() => document.querySelector('#beltV').textContent === '5.0', null, { timeout: 9000 }); assert.equal(await text('#beltL'), 'Belt speed'); assert.ok(await p.isHidden('[data-adj="1"]'));
+  await F(() => { fake.belt = 11.27; }); await p.waitForFunction(() => document.querySelector('#beltV').textContent === '7.0'); assert.equal(await text('#main'), '8:34');
+  await quit(); await p.click('[data-dev=treadmill]'); await p.click('#off');
+  // Deaf to every retry: it reconnects from scratch
+  await F(() => { fake.pad.deaf = 3; fake.belt = 9; }); await p.click('[data-dev=treadmill]'); await p.waitForFunction(() => /5\.6 mph/.test(document.querySelector('#devs').textContent), null, { timeout: 25000 });
+  await p.click('[data-dev=treadmill]'); await p.click('#off');
   for (const r of ['trainer', 'treadmill', 'hr']) await p.click(`[data-dev=${r}]`);
   await wait(1200);
 

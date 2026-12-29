@@ -6,7 +6,8 @@
   class Char extends EventTarget {
     constructor(dev, uuid, o = {}) { super(); Object.assign(this, { dev, uuid, o, on: false }); }
     async readValue() { return new DataView(Uint8Array.from(this.o.read).buffer); }
-    async startNotifications() { this.on = true; this.dev.notifying.add(this); return this; }
+    async stopNotifications() { this.on = false; }
+    async startNotifications() { if (this.dev.deaf > 0) { this.dev.deaf--; return this; } this.on = true; this.dev.notifying.add(this); return this; }
     push(bytes) { if (!this.on || !this.dev.gatt.connected) return; const pad = Uint8Array.from([0, ...bytes]); this.value = new DataView(pad.buffer, 1); this.dispatchEvent(new Event('characteristicvaluechanged')); }
     async writeValue(b) {
       if (this.dev.busy) { W.violations.push('overlap'); throw new Error('GATT operation already in progress'); }
