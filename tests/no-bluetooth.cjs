@@ -11,7 +11,7 @@ const fs = require('fs'), http = require('http'), assert = require('assert/stric
   await p.click('#demo'); await p.click('[data-mode=erg]'); await p.waitForTimeout(13000);
   assert.ok(+(await p.innerText('#main')) > 80);
   await p.click('[data-do=end]'); await p.click('#s'); await p.waitForTimeout(400);
-  assert.match(await p.innerText('#view'), /Average power/);
+  assert.match(await p.innerText('#view'), /Avg watts/);
   // Backup and restore
   await p.click('[data-tab=settings]');
   const [d] = await Promise.all([p.waitForEvent('download'), p.click('#bk')]); await d.saveAs('/tmp/it-backup.json');

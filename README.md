@@ -1,6 +1,6 @@
 # Indoor Trainer, web version
 
-One self-contained page (`docs/index.html`) that runs in the free Bluefy browser on an iPad. No Mac, no accounts, no server.
+One self-contained page (`docs/index.html`) that runs in the free Bluefy browser on an iPad. No Mac, no server.
 
 ## Put it on the iPad
 1. Host `docs/index.html` at any free HTTPS address (GitHub Pages, Netlify). Bluetooth needs HTTPS.
@@ -17,13 +17,17 @@ Always use the same address: history is stored per address, inside Bluefy. Setti
 - **WalkingPad:** reads belt speed over FTMS, or KingSmith's older protocol. It never moves the belt. If the belt cannot be read, enter the speed with + and −.
 - **Heart rate:** Polar H10, COROS or any standard strap, one at a time.
 - **Workouts:** .zwo, .fit, .erg and .mrc files, or typed: `10m 50-70%, 4x(8m 97%, 4m 55%)`.
-- **Export:** a .fit activity to upload at strava.com/upload/select. No direct upload to Strava or Apple Health.
+- **intervals.icu:** fetches planned rides and runs for the next seven days, and keeps the last copy for offline use. Connect in Settings with the API key from intervals.icu Settings › Developer Settings.
+- **Strava:** uploads each saved session of two minutes or more. If offline, it uploads the next time the app opens. Create your own API app at strava.com/settings/api, set its callback domain to the host name of this page, and enter its ID and secret in Settings.
+- **Keys** stay in the browser's storage. They are not in backups, the connection log or this repository.
+- **Export:** every session can also be saved as a .fit file.
 - Reconnects after dropouts and restores ERG. Sessions are saved every 10 seconds.
 
 ## Tested, and not tested
-Tested with simulated devices in Chromium at iPad mini size, and the .fit files with Garmin's FIT SDK.
-Not tested: Bluefy itself, a real KICKR, WalkingPad or strap, the iPad share sheet, or a Strava upload.
+Tested with simulated devices and stand-ins for intervals.icu and Strava, in Chromium at iPad mini size, and the .fit files with Garmin's FIT SDK.
+Not tested: the real intervals.icu and Strava services from Bluefy.
 
 ## Development
 `npm run build` joins `src/` into `docs/index.html`. `npm test` runs the logic tests.
 `node tests/e2e.cjs` and `node tests/no-bluetooth.cjs` need Playwright.
+The Archivo font is under the SIL Open Font License, see `src/archivo-OFL.txt`.

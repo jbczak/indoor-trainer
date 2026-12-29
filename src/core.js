@@ -335,9 +335,12 @@ export function parseFitWorkout(bytes, fallback = 'Workout') {
 function fitStep(r, sport) {
   const kind = { 1: 'recovery', 4: 'recovery', 2: 'warmup', 3: 'cooldown' }[r.int] || 'active';
   // Steps that end on a lap press, distance or heart rate have no fixed time, so use an estimate.
-  let duration = 300, approx = true;
+  let duration = 300, approx = true, distanceM = null;
   if ((r.dt === 0 || r.dt === undefined) && r.dv !== undefined) { duration = r.dv / 1000; approx = false; }
-  if (r.dt === 1 && r.dv !== undefined) duration = Math.round((r.dv / 100 / 1000) * (sport === 'run' ? 330 : 110));
+  if (r.dt === 1 && r.dv > 0) {
+    duration = Math.round((r.dv / 100 / 1000) * (sport === 'run' ? 330 : 110));
+    if (sport === 'run') { distanceM = r.dv / 100; approx = false; }
+  }
   let start = null, end = null;
   const { lo, hi } = r;
   if (r.tt === 4) {
@@ -357,7 +360,77 @@ function fitStep(r, sport) {
   if (sport === 'bike' && (!start || start.u === 'kmh')) start = T(kind === 'active' ? 0.75 : 0.55, 'ftp');
   const cues = r.name ? [{ at: 0, text: r.name }] : [];
   if (approx) cues.push({ at: cues.length ? 10 : 0, text: 'No fixed time in the plan. Use Skip or +1 min.' });
-  return step(kind, duration, start, end, { cues });
+  return step(kind, duration, start, end, distanceM ? { cues, distanceM } : { cues });
+}
+
+// ---------- intervals.icu ----------
+
+const mid = t => (t.value ?? ((t.start ?? t.end) + (t.end ?? t.start)) / 2);
+const icuUnits = t => String(t.units || '').toLowerCase();
+/** An intervals.icu pace as speed. Units vary, so each is converted; percentages are of threshold speed. */
+function icuSpeed(v, units) {
+  if (!(v > 0)) return null;
+  if (units.includes('zone')) return null;
+  if (units.includes('%')) return T(v / 100, 'thr');
+  if (units.includes('km/h') || units === 'kph') return T(v, 'kmh');
+  if (units.includes('mph')) return T(v * KM_PER_MI, 'kmh');
+  if (units === 'm/s' || (!units && v < 12)) return T(v * 3.6, 'kmh');
+  const per = /100m|100y|500m/.test(units) ? null : /mi/.test(units.split('/')[1] || '') ? KM_PER_MI : 1;
+  if (!per) return null;
+  return T((per * 3600) / (units.startsWith('min') ? v * 60 : v), 'kmh');
+}
+function icuPower(v, units) {
+  if (!(v > 0) || units.includes('zone') || units.includes('mmp')) return null;
+  return units.includes('%') ? T(v / 100, 'ftp') : T(v, 'w');
+}
+export const icuSport = type => (/run/i.test(type || '') ? 'run' : /ride|cycl|bike|velomobile/i.test(type || '') ? 'bike' : null);
+
+/** A planned workout from an intervals.icu calendar event, or null for sports this app does not play. */
+export function parseIcuEvent(ev) {
+  const sport = icuSport(ev.type);
+  if (!sport || !ev.id) return null;
+  const doc = ev.workout_doc || {}, convert = sport === 'run' ? icuSpeed : icuPower;
+  const steps = [];
+  const range = t => (t.value != null ? `${Math.round(t.value)}` : `${Math.round(Math.min(t.start, t.end))} to ${Math.round(Math.max(t.start, t.end))}`);
+  const add = s => {
+    if (Array.isArray(s.steps) && s.steps.length) {
+      const n = Math.min(Math.max(Math.trunc(s.reps || 1), 1), 200);
+      for (let i = 0; i < n && steps.length < 1000; i++) s.steps.forEach(add);
+      return;
+    }
+    // The plan's own percentages come first, so they follow the FTP and threshold pace set in this app.
+    // Zones have no number of their own, so those use the values intervals.icu worked out.
+    let start = null, end = null;
+    for (const t of sport === 'run' ? [s.pace, s._pace] : [s.power, s._power]) {
+      if (!t || start) continue;
+      const u = icuUnits(t);
+      start = convert(mid(t), u);
+      if (start && s.ramp && t.start > 0 && t.end > 0) { start = convert(t.start, u); end = convert(t.end, u); }
+    }
+    const hr = s._hr || s.hr, hrBpm = hr && (s._hr || icuUnits(hr) === 'bpm') ? `Heart rate ${range(hr)}` : null;
+    let note = !start && hrBpm ? hrBpm : null;
+    if (!start && sport === 'bike' && !s.freeride && !s.maxeffort) start = T(0.65, 'ftp');
+    if (s.freeride || s.maxeffort) { start = null; end = null; if (s.maxeffort) note = 'Maximum effort'; }
+    const metres = s.distance > 0 ? s.distance : null;
+    const kmh = start && sport === 'run' ? (start.u === 'kmh' ? start.v : null) : null;
+    let duration = s.duration > 0 ? s.duration : metres ? metres / ((kmh || (sport === 'run' ? 11 : 32)) / 3.6) : 0;
+    if (!(duration > 0)) { if (!s.until_lap_press) return; duration = 300; }
+    if (s.until_lap_press) note = [note, 'Skip when ready'].filter(Boolean).join('. ');
+    const f = start && start.u === 'ftp' ? start.v : start && start.u === 'thr' ? start.v : null;
+    const kind = s.warmup ? 'warmup' : s.cooldown ? 'cooldown' : !start ? 'free' : s.intensity === 'recovery' || s.intensity === 'rest' ? 'recovery' : f === null ? 'steady' : f >= 0.85 ? 'active' : f < 0.6 ? 'recovery' : 'steady';
+    const cad = s.cadence ? Math.round(mid(s.cadence)) : null;
+    const o = { cadence: cad || null, cues: s.text ? [{ at: 0, text: String(s.text) }] : [] };
+    if (note) o.note = note;
+    if (metres && !(s.duration > 0) && sport === 'run') o.distanceM = metres;
+    steps.push(step(kind, duration, start, end, o));
+  };
+  (doc.steps || []).forEach(add);
+  if (!steps.length && ev.workout_file_base64) { // no native steps: use the .zwo that came with the event
+    try { steps.push(...parseZwo(new TextDecoder().decode(Uint8Array.from(atob(ev.workout_file_base64), c => c.charCodeAt(0)))).steps); } catch { /* text only */ }
+  }
+  const plain = !steps.length;
+  if (plain) steps.push(step('free', ev.moving_time > 0 ? ev.moving_time : 1800, null, null, { note: 'No steps in the plan' }));
+  return { id: 'icu-' + ev.id, name: String(ev.name || (sport === 'run' ? 'Planned run' : 'Planned ride')), description: String(ev.description || doc.description || ''), sport, steps, date: String(ev.start_date_local || '').slice(0, 10), plain };
 }
 
 /** Typed workouts, e.g. "10m 50-70%, 4x(8m 97%, 4m 55%), 5m 150w". */
@@ -434,7 +507,12 @@ export class Player {
     this.total = t;
   }
   indexAt(t) { let i = this.starts.length - 1; while (i > 0 && this.starts[i] > t) i--; return i; }
-  advance(dt) { this.elapsed = Math.min(this.elapsed + dt, this.total); }
+  /** Steps set by distance move forward with the metres covered, not with time. */
+  advance(dt, metres = 0) {
+    const i = this.indexAt(this.elapsed), s = this.workout.steps[i];
+    if (s.distanceM > 0) dt = Math.min((metres / s.distanceM) * s.duration, Math.max(0, this.starts[i] + s.duration - this.elapsed));
+    this.elapsed = Math.min(this.elapsed + dt, this.total);
+  }
   skip() { const i = this.indexAt(this.elapsed); this.elapsed = i + 1 < this.starts.length ? this.starts[i + 1] : this.total; }
   back() {
     const i = this.indexAt(this.elapsed);
@@ -447,7 +525,8 @@ export class Player {
     const v = stepValue(s, into, this.ftp, this.thrKmh);
     const held = v === null ? null : T(v, s.start.u === 'thr' || s.start.u === 'kmh' ? 'kmh' : 'w');
     let steps;
-    if (!s.end) steps = [{ ...s, duration: s.duration + sec }];
+    if (s.distanceM > 0) steps = [{ ...s, duration: s.duration + sec, distanceM: (s.distanceM * (s.duration + sec)) / s.duration }];
+    else if (!s.end) steps = [{ ...s, duration: s.duration + sec }];
     else {
       const parts = [];
       if (into > 0) parts.push({ ...s, duration: into, end: held });
@@ -470,6 +549,7 @@ export class Player {
     const isSpeed = s.start && (s.start.u === 'thr' || s.start.u === 'kmh');
     return {
       index: i, step: s, next: steps[i + 1] || null, into, left: Math.max(0, s.duration - into),
+      leftM: s.distanceM > 0 ? s.distanceM * Math.max(0, 1 - into / s.duration) : null,
       totalLeft: Math.max(0, this.total - this.elapsed), done,
       planned: raw !== null && !isSpeed ? Math.round(raw) : null,
       power: raw !== null && !isSpeed ? Math.max(0, Math.round((raw * this.intensity) / 100) + this.offset) : null,

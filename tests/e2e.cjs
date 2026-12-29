@@ -11,36 +11,72 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', m => m.type() === 'error' && errors.push(m.text()));
   await page.addInitScript({ path: __dirname + '/fake-bluetooth.js' });
+  // Stand-ins for intervals.icu and Strava
+  const cloud = { icuDown: false, stravaDown: true, uploads: 0, polls: 0, tokens: 0, reject: false };
+  const json = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+  const day = n => { const d = new Date(Date.now() + n * 864e5); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+  const w = d => ({ value: d, units: 'w' }), ms = d => ({ value: d, units: 'm/s' });
+  await ctx.route('https://intervals.icu/**', r => {
+    if (cloud.icuDown) return r.abort();
+    if (r.request().headers().authorization !== 'Basic ' + Buffer.from('API_KEY:goodkey123456').toString('base64')) return json(r, { error: 'Unauthorized' }, 401);
+    if (!r.request().url().includes('/events')) return json(r, { icu_weight: 70, sportSettings: [{ types: ['Ride', 'VirtualRide'], ftp: 260, max_hr: 180 }, { types: ['Run', 'TrailRun'], threshold_pace: 3.6, max_hr: 184 }] });
+    const zwo = '<workout_file><name>x</name><sportType>bike</sportType><workout><Warmup Duration="600" PowerLow="0.5" PowerHigh="0.75"/><IntervalsT Repeat="3" OnDuration="600" OffDuration="300" OnPower="0.98" OffPower="0.55"/><Cooldown Duration="420" PowerLow="0.6" PowerHigh="0.4"/></workout></workout_file>';
+    json(r, [
+      { id: 11, category: 'WORKOUT', type: 'Ride', name: 'Threshold 3 x 10', start_date_local: day(0) + 'T00:00:00', workout_file_base64: Buffer.from(zwo).toString('base64'), workout_filename: 'a.zwo' },
+      { id: 12, category: 'WORKOUT', type: 'Run', name: 'Tempo run', start_date_local: day(1) + 'T00:00:00', workout_doc: { steps: [{ duration: 300, warmup: true, _pace: ms(2.5) }, { reps: 2, steps: [{ duration: 480, _pace: ms(3.4) }, { duration: 120, _pace: ms(2.3) }] }] } },
+      { id: 13, category: 'WORKOUT', type: 'WeightTraining', name: 'Gym', start_date_local: day(0) + 'T00:00:00' }]);
+  });
+  await ctx.route('https://www.strava.com/**', r => {
+    const q = r.request(), u = new URL(q.url());
+    if (u.pathname === '/oauth/authorize') return r.fulfill({ contentType: 'text/html', body: `<script>location.href=${JSON.stringify(u.searchParams.get('redirect_uri') + '?state=' + u.searchParams.get('state') + '&code=abc&scope=read,activity:write')}</script>` });
+    if (u.pathname.endsWith('/oauth/token')) { cloud.tokens++; return json(r, { access_token: 'tok', refresh_token: 'ref', expires_at: Date.now() / 1000 + 21600, athlete: { firstname: 'T' } }); }
+    if (cloud.stravaDown) return r.abort();
+    if (q.method() === 'POST') { cloud.uploads++; return json(r, { id: 5, id_str: '5', error: null, activity_id: null }, 201); }
+    cloud.polls++; json(r, cloud.reject ? { id: 5, error: 'The file is malformed.' } : { id: 5, error: null, activity_id: 987 });
+  });
   await page.goto(url);
   const shot = async n => shots && page.screenshot({ path: `${shots}/${n}.png` });
   const text = s => page.locator(s).innerText(), wait = ms => page.waitForTimeout(ms), F = f => page.evaluate(f);
-  const fits = async n => { const o = await F(() => { const e = document.querySelector('#live'); return [...e.querySelectorAll('.huge,.big,small,b,button,.msg')].filter(x => x.offsetParent && (x.scrollWidth > x.clientWidth + 1 || x.getBoundingClientRect().bottom > innerHeight + 1) && x.id !== 'msg' && getComputedStyle(x).display !== 'inline').map(x => x.id || x.textContent); }); assert.deepEqual(o, [], n + ' overflow'); };
+  const fits = async n => { const o = await F(() => { const e = document.querySelector('#live'); return [...e.querySelectorAll('.huge,.big,b,button,section')].filter(x => x.offsetParent && (x.scrollWidth > x.clientWidth + 1 || x.getBoundingClientRect().bottom > innerHeight + 1) && x.id !== 'msg' && getComputedStyle(x).display !== 'inline').map(x => x.id || x.textContent); }); assert.deepEqual(o, [], n + ' overflow'); const c = await F(() => { const t = document.querySelector('#chart').getBoundingClientRect().top; return [...document.querySelectorAll('.hero section')].filter(s => s.getBoundingClientRect().bottom > t || [...s.children].some(k => !k.hidden && k.getBoundingClientRect().bottom > s.getBoundingClientRect().bottom)).map(s => s.textContent); }); assert.deepEqual(c, [], n + ' covered'); };
 
   // Settings
-  await page.click('#setup'); await page.fill('#ftp', '250'); await page.fill('#thr', '7:45'); await page.click('#save');
+  await page.click('#setup'); await page.fill('#ftp', '250'); await page.fill('#thr', '7:45'); await page.press('#thr', 'Tab'); assert.equal(await text('#toast'), 'Saved'); assert.equal(await F(() => JSON.parse(localStorage['it.settings']).ftp), 250);
   await shot('settings');
-  await page.click('[data-tab=train]');
+  // Strava: sign in, and come back to a clean address
+  await page.click('#son'); await page.fill('#cid', '123'); await page.fill('#sec', 'a'.repeat(40)); await shot('strava-connect'); await page.click('#ok');
+  await page.waitForSelector('#soff'); assert.equal(page.url(), url); assert.equal(cloud.tokens, 1);
+  // intervals.icu: a wrong key is refused, the right one fetches the plan and offers the numbers
+  await page.click('#ion'); await page.fill('#key', 'wrongkey1234'); await page.click('#ok'); await page.waitForFunction(() => /refused that key/.test(document.querySelector('#err').textContent));
+  await page.fill('#key', 'goodkey123456'); await page.click('#ok'); await page.waitForSelector('#use'); await shot('icu-numbers'); assert.match(await text('#dlg'), /260 W/); await page.click('#dlg [data-close]');
+  await shot('settings-connected');
+  await page.click('[data-tab=train]'); await wait(300);
+  assert.match(await text('.next'), /Today, from intervals\.icu\s+Threshold 3 x 10/); assert.match(await text('.next'), /1 h 2 min/);
+  await page.click('#lib'); assert.match(await text('#view'), /Tomorrow\s+Tempo run/); assert.doesNotMatch(await text('#view'), /Gym/); await shot('workouts');
+  await page.click('.wk >> nth=1'); await shot('run-plan'); await page.click('#dlg [data-close]'); await page.click('[data-tab=train]'); await wait(200);
 
   // Picker refusal with a bare number, as Bluefy does, then all three devices
-  await F(() => { fake.refuse = true; }); await page.click('[data-con=trainer]'); await page.click('#again');
-  await page.click('[data-con=treadmill]'); await page.click('[data-con=hr]'); await wait(1500);
-  assert.match(await text('#devs'), /KICKR CORE 2 1A2B, FTMS/); assert.match(await text('#devs'), /battery 87%/); assert.match(await text('[data-val=hr]'), /120 bpm/);
+  await F(() => { fake.refuse = true; }); await page.click('[data-dev=trainer]'); await page.click('#again');
+  await page.click('[data-dev=treadmill]'); await page.click('[data-dev=hr]'); await wait(1500);
+  assert.match(await text('#devs'), /KICKR CORE 2 1A2B/); assert.match(await text('[data-val=hr]'), /120 bpm/);
+  await page.click('[data-dev=trainer]'); assert.match(await text('#dlg'), /over FTMS/); await page.click('#dlg [data-close]'); await page.click('[data-dev=hr]'); assert.match(await text('#dlg'), /battery 87%/); await page.click('#dlg [data-close]');
+  await shot('train'); await page.setViewportSize({ width: 744, height: 1060 }); await wait(400); await shot('train-portrait'); await page.setViewportSize({ width: 1133, height: 690 }); await wait(400);
+  await page.click('#lib');
 
   // Import from files
   await page.setInputFiles('#file', ['humango_threshold.zwo', 'humango_vo2.fit', 'sweetspot.mrc'].map(f => __dirname + '/fixtures/' + f)); await wait(300);
-  assert.match(await text('#wks'), /Threshold 3x10/); await shot('train');
-  await page.click('.wk >> nth=0'); await shot('workout'); await page.click('#dlg [data-close]');
+  assert.match(await text('#view'), /Threshold 3x10/);
+  await page.click('.wk >> nth=2'); await shot('workout'); await page.click('#dlg [data-close]');
 
   // A short ERG workout from start to finish
   await page.click('#type'); await page.fill('#n', 'Mini'); await page.fill('#t', '8s 50%, 8s 100%, 60s 60%'); await page.click('#ok'); await page.click('#go');
   await wait(4000);
   assert.equal(await F(() => fake.target), 125); assert.equal(await text('#tgt'), '125');
   await page.click('[data-adj="1"]'); await page.click('[data-adj="1"]'); await wait(300);
-  assert.equal(await F(() => fake.target), 135); assert.match(await text('#reset'), /\+10 W/);
+  assert.equal(await F(() => fake.target), 135); assert.match(await text('#tgtSub'), /\+10 W from plan/);
   await wait(6000);
   assert.equal(await F(() => fake.target), 260, 'offset carries into the next interval'); await shot('live-erg'); await fits('live landscape');
   await page.setViewportSize({ width: 744, height: 1060 }); await wait(400); await shot('live-portrait'); await fits('live portrait'); await page.setViewportSize({ width: 1133, height: 690 });
-  await page.click('#reset'); await wait(8000);
+  await page.click('#tgtBox'); await page.click('#reset'); await page.click('#dlg [data-close]'); await wait(8000);
   assert.equal(await F(() => fake.target), 150);
 
   // Dropout: reconnects by itself (after one failed try) and restores ERG
@@ -53,10 +89,18 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
   await F(() => { fake.cadence = 0; }); await wait(4500); const t1 = await text('#clk'); await wait(2000); assert.equal(await text('#clk'), t1); assert.match(await text('#msg'), /Start pedalling/);
   await F(() => { fake.cadence = 90; }); await wait(2000); assert.notEqual(await text('#clk'), t1);
   // +1 min, intensity, skip to the end
-  await page.click('[data-int="1"]'); await wait(300); assert.equal(await F(() => fake.target), 152); // 150 x 1.01, rounded
+  await page.click('#tgtBox'); await page.click('[data-int="1"]'); await shot('adjust'); await page.click('#dlg [data-close]'); await wait(300); assert.equal(await F(() => fake.target), 152); // 150 x 1.01, rounded
   await page.click('[data-do=skip]'); await wait(1500); assert.match(await text('#msg'), /Workout done/); assert.equal(await text('#tgt'), '125');
+  // Two minutes is the least that uploads, so make this ride long enough
+  await F(() => { const p = performance.now.bind(performance); window.__skew = 0; performance.now = () => p() + window.__skew; });
+  for (let i = 0; i < 40; i++) { await F(() => { window.__skew += 3000; }); await wait(230); }
   await page.click('[data-do=end]'); await page.click('#s'); await wait(500);
-  await shot('summary'); assert.match(await text('#view'), /Send to Strava/);
+  await shot('summary'); // Strava is unreachable: the ride waits, and goes by itself when the connection returns, once
+  await page.waitForFunction(() => /Waiting for Strava/.test(document.querySelector('#sv').textContent)); assert.equal(cloud.uploads, 0);
+  cloud.stravaDown = false; await F(() => dispatchEvent(new Event('online'))); await page.waitForSelector('#sv.done'); await shot('summary-uploaded');
+  assert.equal(await page.getAttribute('#sv a', 'href'), 'https://www.strava.com/activities/987'); assert.equal(cloud.uploads, 1);
+  await F(() => dispatchEvent(new Event('online'))); await wait(500); assert.equal(cloud.uploads, 1, 'never uploaded twice');
+  const nums = await F(() => [...document.querySelectorAll('.stats b')].every(b => b.scrollWidth <= b.clientWidth + 1)); assert.ok(nums);
   assert.deepEqual((await F(() => fake.writes)).at(-1), [1], 'control released');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dl')]); const fit = path.join(shots || '/tmp', 'e2e.fit'); await dl.saveAs(fit);
   assert.match(dl.suggestedFilename(), /IndoorRide\.fit$/);
@@ -65,18 +109,28 @@ const root = path.join(__dirname, '..'), shots = process.env.SHOTS;
 
   // Treadmill run, then a crash mid-session
   await page.click('[data-tab=train]'); await page.click('[data-mode=run]'); await wait(13000);
-  assert.equal(await text('#main'), '5.6'); await shot('live-run'); await fits('run');
+  assert.equal(await text('#beltV'), '5.6'); await shot('live-run'); await fits('run');
   await page.reload(); await wait(1500);
-  assert.match(await text('#devs'), /KICKR CORE 2 1A2B, FTMS/, 'known devices reconnect on load');
+  assert.match(await text('#devs'), /KICKR CORE 2 1A2B/, 'known devices reconnect on load');
   await page.click('[data-tab=history]'); await wait(300); assert.match(await text('#view'), /indoor run/); assert.match(await text('#view'), /Mini/); await shot('history');
 
   // Free ride by gradient, and a run with no treadmill where speed is typed in
   await page.click('[data-tab=train]'); await page.click('[data-mode=hill]'); await wait(500); await page.click('[data-adj="1"]'); await wait(400);
   assert.deepEqual((await F(() => fake.writes)).at(-1), [0x11, 0, 0, 150, 0, 40, 51]); await page.click('[data-do=end]'); await page.click('#d');
-  await page.click('[data-off=treadmill]'); await page.click('[data-mode=run]'); await page.click('#f'); await wait(2500);
-  assert.match(await text('#mainSub'), /entered by you/); await page.click('[data-adj="1"]'); await wait(1300); assert.equal(await text('#main'), '5.1'); await page.click('[data-do=end]'); await page.click('#d');
+  await page.click('[data-dev=treadmill]'); await page.click('#off'); await page.click('[data-mode=run]'); await page.click('#f'); await wait(2500);
+  assert.ok(await page.isVisible('[data-adj="1"]')); await shot('live-run-manual'); await fits('manual run'); await page.click('[data-adj="1"]'); await wait(1300); assert.equal(await text('#beltV'), '5.1'); await page.click('[data-do=end]'); await page.click('#d');
   assert.deepEqual(await F(() => fake.violations.filter(v => v === 'overlap')), []);
 
-  assert.deepEqual(errors, []);
+  // A planned run from the calendar, with intervals.icu unreachable: the stored plan still works
+  cloud.icuDown = true; await page.click('[data-tab=train]'); await page.click('#lib'); await page.click('#sync'); await wait(400); await page.click('.wk >> nth=1'); await page.click('#go'); await page.click('#f'); await wait(3500);
+  assert.match(await text('#tgt'), /5\.6 mph/); assert.match(await text('#mainSub'), /Speed up|Slow down|On target/); await shot('live-run-plan'); await fits('planned run');
+  await page.setViewportSize({ width: 744, height: 1060 }); await wait(400); await shot('live-run-portrait'); await fits('run portrait'); await page.setViewportSize({ width: 1133, height: 690 });
+  await page.click('[data-do=end]'); await page.click('#d');
+  // Nothing secret in the backup or the log
+  await page.click('[data-tab=settings]'); await page.click('#log'); assert.doesNotMatch(await page.inputValue('#dlg textarea'), /goodkey|aaaaaaaa|tok/); await page.click('#dlg [data-close]');
+  const [bk] = await Promise.all([page.waitForEvent('download'), page.click('#bk')]); await bk.saveAs('/tmp/it-bk.json'); assert.doesNotMatch(fs.readFileSync('/tmp/it-bk.json', 'utf8'), /goodkey|aaaaaaaa|"tok"|"ref"/);
+  await wait(200); await shot('settings-end');
+
+  assert.deepEqual(errors.filter(x => !/Failed to load resource/.test(x)), []);
   console.log('e2e passed'); await browser.close(); srv.close();
 })().catch(e => { console.error(e); process.exit(1); });
